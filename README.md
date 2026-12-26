@@ -94,6 +94,7 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Faster legal move check | +61 ± 36 |
 | Neural network | +423 ± 31 |
 | Faster code | +165 ± 19 |
+| Remembering good replies | +17 ± 13 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
@@ -130,11 +131,11 @@ Mayfly searches one move deep, then two, then three, until its time is up (itera
 
 - **At the end of a line** it keeps looking at captures until the position is quiet, so it doesn't stop in the middle of an exchange. Captures that lose material are skipped.
 - **Positions it has seen before** are remembered in a transposition table.
-- **The most promising moves come first**, because then more of the others can be skipped: the best move from last time, then good captures, killer moves, quiet moves by how well they have done so far, and captures that lose material last.
-- **Unpromising moves get less work**: null-move pruning, futility pruning, late move pruning and late move reductions.
+- **The most promising moves come first**, because then more of the others can be skipped: the best move from last time, then good captures, killer moves, quiet moves by how well they have done so far, and captures that lose material last. A quiet move is judged on its own, as a reply to the opponent's last move and as a follow-up to Mayfly's own last move.
+- **Unpromising moves get less work**: null-move pruning, futility pruning, late move pruning and late move reductions. Quiet moves that often failed before get even less, and ones that often worked get more.
 - **Checks get more**: a position in check is searched one move deeper.
 
-Code: `search.rs`, `see.rs`, `tt.rs`
+Code: `search.rs`, `history.rs`, `see.rs`, `tt.rs`
 
 ### Evaluation
 

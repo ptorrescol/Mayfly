@@ -14,7 +14,8 @@
 //! ```
 //!
 //! The GUI sends the whole game again with "position" before every move.
-//! All the engine itself keeps between moves is the transposition table.
+//! All the engine itself keeps between moves is the transposition table and
+//! what it learnt about quiet moves (see `history`).
 //!
 //! The search runs on its own thread. This one only reads commands, so it
 //! can react to "stop" or "isready" while the engine is thinking.
@@ -37,7 +38,7 @@ use crate::moves::Move;
 use crate::nnue;
 use crate::perft::divide;
 use crate::psqt::{MAX_PHASE, Score};
-use crate::search::{self, Control, Limits, SearchResult};
+use crate::search::{self, Control, Limits, Memory, SearchResult};
 use crate::time::TimeBudget;
 use crate::tt::{self, TranspositionTable};
 use crate::types::{Color, Square};
@@ -68,9 +69,9 @@ pub fn run() {
     nnue::prepare();
     println!("Mayfly {}", env!("CARGO_PKG_VERSION"));
 
-    // Every search locks the table until it's done, and there is only one
+    // Every search locks the memory until it's done, and there is only one
     // search at a time, so nobody ever waits for it.
-    let table = Arc::new(Mutex::new(TranspositionTable::new(tt::DEFAULT_MB)));
+    let memory = Arc::new(Mutex::new(Memory::new(tt::DEFAULT_MB)));
     let mut game = Game::new();
     let mut running: Option<Search> = None;
     let mut book = Book::built_in();
@@ -100,7 +101,7 @@ pub fn run() {
             ["ucinewgame"] => {
                 stop(&mut running);
                 game = Game::new();
-                table.lock().unwrap().clear();
+                memory.lock().unwrap().clear();
             }
             ["position", rest @ ..] => match Game::parse(rest) {
                 Ok(g) => game = g,
@@ -117,7 +118,7 @@ pub fn run() {
                         println!("bestmove {mv}");
                         continue;
                     }
-                    running = Some(Search::start(&game, go, received, &table));
+                    running = Some(Search::start(&game, go, received, &memory));
                 }
                 Err(e) => println!("info string error: {e}"),
             },
@@ -135,7 +136,7 @@ pub fn run() {
                 match value.parse() {
                     Ok(megabytes) => {
                         stop(&mut running);
-                        *table.lock().unwrap() = TranspositionTable::new(megabytes);
+                        *memory.lock().unwrap() = Memory::new(megabytes);
                     }
                     Err(_) => println!("info string error: Hash must be a number"),
                 }
@@ -338,12 +339,7 @@ struct Search {
 }
 
 impl Search {
-    fn start(
-        game: &Game,
-        mut go: Go,
-        received: Instant,
-        table: &Arc<Mutex<TranspositionTable>>,
-    ) -> Search {
+    fn start(game: &Game, mut go: Go, received: Instant, memory: &Arc<Mutex<Memory>>) -> Search {
         let control = Arc::new(Control::new());
         control.pondering.store(go.ponder, Ordering::Relaxed);
         let infinite = go.infinite;
@@ -351,17 +347,18 @@ impl Search {
         let board = game.board.clone();
         let history = game.history.clone();
         let steering = Arc::clone(&control);
-        let table = Arc::clone(table);
+        let memory = Arc::clone(memory);
         let thread = thread::spawn(move || {
             let report = |result: &SearchResult| send(&info(result, received.elapsed()));
-            let mut tt = table.lock().unwrap();
-            let result = search::deepen(&board, &history, go.limits, &mut tt, &steering, report);
+            let mut memory = memory.lock().unwrap();
+            let result =
+                search::deepen(&board, &history, go.limits, &mut memory, &steering, report);
             // park() may also return for no reason, so check each time.
             while (infinite || steering.pondering()) && !steering.stopped() {
                 thread::park();
             }
             match result.best_move {
-                Some(mv) => match expected_reply(&board, mv, &tt) {
+                Some(mv) => match expected_reply(&board, mv, &memory.table) {
                     Some(reply) => send(&format!("bestmove {mv} ponder {reply}")),
                     None => send(&format!("bestmove {mv}")),
                 },

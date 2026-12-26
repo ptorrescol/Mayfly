@@ -70,7 +70,9 @@
 //! beats alpha anyway, the guess was wrong and it gets the full depth
 //! after all. This is a gamble like null-move pruning: a move that only
 //! turns out well a few moves later can be missed. But the time saved
-//! lets the whole search go deeper.
+//! lets the whole search go deeper. How much less also depends on how the
+//! move has done before (see `history`): one that often turned out well is
+//! cut less, one that keeps failing is cut more.
 //!
 //! Reverse futility pruning: near the end of the search, a side that is
 //! far ahead of what the opponent will allow is not going to lose all of
@@ -100,7 +102,8 @@ use std::time::Duration;
 
 use crate::board::Board;
 use crate::eval::{self, PIECE_VALUES};
-use crate::moves::{MAX_MOVES, Move};
+use crate::history::{Before, History, Played};
+use crate::moves::{MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::loses_material;
 use crate::time::{Outlook, TimeBudget};
@@ -122,6 +125,10 @@ pub(crate) const MATE_THRESHOLD: i32 = MATE - 1_000;
 /// Deepest ply the killer table has room for. The main search never gets
 /// near it, but it keeps the indexing safe.
 const MAX_PLY: usize = 128;
+
+/// Room for the longest line the main search can look at: every ply up to
+/// twice the deepest iteration can be a check that adds one more.
+const PLAYED_SIZE: usize = 4 * MAX_DEPTH as usize;
 
 /// Deepest iteration. Only positions with almost no moves get this far.
 pub const MAX_DEPTH: u32 = 64;
@@ -162,6 +169,10 @@ const LMR_MIN_DEPTH: u32 = 3;
 
 /// How many moves of a position always get the full depth.
 const LMR_FULL_MOVES: usize = 3;
+
+/// A quiet move with a history score this far from zero is searched one
+/// ply deeper or less deep than other late moves.
+const LMR_HISTORY: i32 = 14_000;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
 /// extra time.
@@ -237,10 +248,36 @@ impl Control {
     }
 }
 
+/// What is kept from one search to the next, until a new game starts.
+pub struct Memory {
+    pub table: TranspositionTable,
+    pub history: History,
+}
+
+impl Memory {
+    /// `megabytes` is the size of the transposition table.
+    pub fn new(megabytes: usize) -> Memory {
+        Memory {
+            table: TranspositionTable::new(megabytes),
+            history: History::new(),
+        }
+    }
+
+    /// Forgets everything, for a new game.
+    pub fn clear(&mut self) {
+        self.table.clear();
+        self.history.clear();
+    }
+}
+
 /// What one search keeps track of while it runs.
 struct SearchState<'a> {
     nodes: u64,
-    ordering: Ordering,
+    killers: Killers,
+    history: &'a mut History,
+    /// The move played at each ply of the line being searched, None for a
+    /// pass.
+    played: [Option<Played>; PLAYED_SIZE],
     tt: &'a mut TranspositionTable,
     limits: Limits,
     control: &'a Control,
@@ -272,28 +309,30 @@ fn knows_the_mate(board: &Board) -> bool {
 static UNDISTURBED: Control = Control::new();
 
 impl<'a> SearchState<'a> {
-    /// `history` holds the keys of the game's earlier positions, without
+    /// `earlier` holds the keys of the game's earlier positions, without
     /// the one being searched.
     fn new(
         board: &Board,
-        history: &[u64],
+        earlier: &[u64],
         limits: Limits,
-        tt: &'a mut TranspositionTable,
+        memory: &'a mut Memory,
         control: &'a Control,
     ) -> SearchState<'a> {
-        let mut keys = Vec::with_capacity(history.len() + MAX_PLY);
-        keys.extend_from_slice(history);
+        let mut keys = Vec::with_capacity(earlier.len() + MAX_PLY);
+        keys.extend_from_slice(earlier);
         keys.push(board.hash());
         SearchState {
             nodes: 0,
-            ordering: Ordering::new(),
-            tt,
+            killers: [[None; 2]; MAX_PLY],
+            history: &mut memory.history,
+            played: [None; PLAYED_SIZE],
+            tt: &mut memory.table,
             limits,
             control,
             enough: false,
             stopped: false,
             keys,
-            root: history.len(),
+            root: earlier.len(),
             root_depth: 0,
             root_nodes: Vec::new(),
             accumulators: Accumulators::new(board),
@@ -307,6 +346,12 @@ impl<'a> SearchState<'a> {
         } else {
             self.accumulators.evaluate(ply, board)
         }
+    }
+
+    /// The two moves that led to the position at `ply`.
+    fn before(&self, ply: i32) -> Before {
+        let ply = ply as usize;
+        [1, 2].map(|back| ply.checked_sub(back).and_then(|p| self.played[p]))
     }
 
     /// Counts a node and now and then looks at the clock. Returns true
@@ -373,12 +418,12 @@ fn fifty_moves(board: &Board) -> bool {
 
 /// Best move at exactly `depth` plies, however long it takes.
 pub fn search(board: &Board, depth: u32) -> SearchResult {
-    let mut tt = TranspositionTable::new(1);
+    let mut memory = Memory::new(1);
     deepen(
         board,
         &[],
         Limits::depth(depth),
-        &mut tt,
+        &mut memory,
         &UNDISTURBED,
         |_| {},
     )
@@ -391,21 +436,21 @@ pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> Search
         budget: Some(budget),
         ..Limits::depth(max_depth)
     };
-    let mut tt = TranspositionTable::new(1);
-    deepen(board, &[], limits, &mut tt, &UNDISTURBED, |_| {})
+    let mut memory = Memory::new(1);
+    deepen(board, &[], limits, &mut memory, &UNDISTURBED, |_| {})
 }
 
 /// Searches depth 1, 2, 3... and returns the result of the last depth
 /// that was finished.
 ///
-/// `history` holds the keys of the positions played before this one, to
-/// recognise repetitions. `tt` is what earlier searches found, or an
-/// empty table. `control` is looked at a few times per millisecond. `report` is called after every depth.
+/// `earlier` holds the keys of the positions played before this one, to
+/// recognise repetitions. `memory` is what earlier searches found, or an
+/// empty one. `control` is looked at a few times per millisecond. `report` is called after every depth.
 pub fn deepen(
     board: &Board,
-    history: &[u64],
+    earlier: &[u64],
     limits: Limits,
-    tt: &mut TranspositionTable,
+    memory: &mut Memory,
     control: &Control,
     mut report: impl FnMut(&SearchResult),
 ) -> SearchResult {
@@ -413,8 +458,8 @@ pub fn deepen(
     if moves.is_empty() {
         return no_moves(board);
     }
-    tt.new_search();
-    let mut state = SearchState::new(board, history, limits, tt, control);
+    memory.table.new_search();
+    let mut state = SearchState::new(board, earlier, limits, memory, control);
 
     // The search for the last move usually has a good guess already. If
     // not even depth 1 gets anywhere, that or any other legal move beats
@@ -535,6 +580,7 @@ fn search_root(
         let mut next = board.clone();
         next.make_move(moves[index]);
         state.accumulators.make_move(0, board, moves[index]);
+        state.played[0] = Some(Played::new(board, moves[index]));
         // After the first move, ask only whether this one is better. See
         // principal variation search at the top of the file.
         let mut score = -INFINITY;
@@ -573,8 +619,8 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
         return no_moves(board);
     }
     // Has to be there, but isn't used.
-    let mut tt = TranspositionTable::new(1);
-    let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut tt, &UNDISTURBED);
+    let mut memory = Memory::new(1);
+    let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut memory, &UNDISTURBED);
     state.nodes += 1;
     let depth = depth.max(1);
     let mut best = RootBest {
@@ -753,6 +799,7 @@ fn alpha_beta(
         let mut next = board.clone();
         next.pass();
         state.accumulators.pass(ply);
+        state.played[ply as usize] = None;
         let reduced = depth - 1 - NULL_MOVE_REDUCTION;
         // Only whether it reaches beta matters, so the window is as
         // narrow as can be.
@@ -775,12 +822,14 @@ fn alpha_beta(
 
     let mut moves = board.legal_moves();
     let ply_index = (ply as usize).min(MAX_PLY - 1);
+    let killers = state.killers[ply_index];
+    let before = state.before(ply);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
         scores[i] = if first == Some(mv) {
             TABLE_MOVE
         } else {
-            state.ordering.order_score(board, mv, ply_index)
+            order_score(board, mv, killers, state.history, before)
         };
     }
 
@@ -801,6 +850,9 @@ fn alpha_beta(
         && alpha > -MATE_THRESHOLD;
     let quiet_limit = LATE_MOVE_LIMITS[depth.min(LATE_MOVE_MAX_DEPTH) as usize];
     let mut quiets = 0;
+    // The quiet moves searched so far, to mark them down if a later one is
+    // the one that works.
+    let mut failed = MoveList::new();
 
     let check_squares = board.check_squares();
     let mut best_move = None;
@@ -823,6 +875,7 @@ fn alpha_beta(
         let mut next = board.clone();
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
+        state.played[ply as usize] = Some(Played::new(board, mv));
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
@@ -839,7 +892,7 @@ fn alpha_beta(
             && !quiet_check
         {
             let reduced = (depth - 1)
-                .saturating_sub(late_move_reduction(depth, i))
+                .saturating_sub(late_move_reduction(depth, i, scores[i]))
                 .max(1);
             score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
             full_depth = score > alpha && !state.stopped;
@@ -861,9 +914,8 @@ fn alpha_beta(
             // If it was a quiet move, remember it: it will probably be
             // good in other positions too.
             if quiet {
-                state
-                    .ordering
-                    .record_cutoff(board.side_to_move, mv, ply_index, depth);
+                remember_killer(&mut state.killers[ply_index], mv);
+                state.history.record(board, mv, &failed, before, depth);
             }
             let entry = Entry {
                 best_move: Some(mv),
@@ -874,6 +926,9 @@ fn alpha_beta(
             };
             state.tt.put(key, ply, entry);
             return beta;
+        }
+        if quiet {
+            failed.push(mv);
         }
         if score > alpha {
             alpha = score;
@@ -900,9 +955,15 @@ fn alpha_beta(
 }
 
 /// How many plies less a late quiet move is searched. The later the move
-/// and the more depth there is to save, the bigger the cut.
-fn late_move_reduction(depth: u32, move_index: usize) -> u32 {
-    1 + (depth >= 6) as u32 + (move_index >= 8) as u32
+/// and the more depth there is to save, the bigger the cut. `history` is how
+/// well the move has done before.
+fn late_move_reduction(depth: u32, move_index: usize, history: i32) -> u32 {
+    let reduction = 1 + (depth >= 6) as u32 + (move_index >= 8) as u32;
+    if history >= LMR_HISTORY {
+        reduction - 1
+    } else {
+        reduction + (history <= -LMR_HISTORY) as u32
+    }
 }
 
 /// Searches captures only, until the position is quiet. Same window
@@ -992,8 +1053,8 @@ fn pick_best(moves: &mut [Move], scores: &mut [i32], i: usize) -> Move {
     moves[i]
 }
 
-/// A move that neither captures nor promotes. Only these go into the
-/// killer and history tables: captures are already ordered well by
+/// A move that neither captures nor promotes. Only these are remembered as
+/// killers and in the history: captures are already ordered well by
 /// MVV-LVA.
 fn is_quiet(mv: Move) -> bool {
     !mv.is_capture() && mv.promoted_to().is_none()
@@ -1007,80 +1068,54 @@ const TABLE_MOVE: i32 = 2_000_000;
 const TACTICAL_BASE: i32 = 1_000_000;
 const KILLER_1: i32 = 900_000;
 const KILLER_2: i32 = 800_000;
-/// History scores are kept below this so they stay under the killers.
-const HISTORY_MAX: i32 = 400_000;
-const LOSING_CAPTURE: i32 = -50_000;
+/// Below any history score, which is the sum of three numbers of at most
+/// 16,384 either way.
+const LOSING_CAPTURE: i32 = -60_000;
 const UNDERPROMOTION: i32 = -100_000;
 
-/// What the search learns about quiet moves as it goes.
-struct Ordering {
-    /// Two quiet moves per ply that recently caused a cutoff there.
-    /// Positions at the same ply in sister lines often have the same
-    /// refutation, e.g. a move that attacks a loose piece.
-    killers: [[Option<Move>; 2]; MAX_PLY],
-    /// How often each quiet move, by side, from square and to square,
-    /// has caused a cutoff anywhere in the search, weighted by depth.
-    history: [[[i32; 64]; 64]; 2],
+/// Two quiet moves per ply that recently caused a cutoff there. Positions
+/// at the same ply in sister lines often have the same refutation, e.g. a
+/// move that attacks a loose piece.
+type Killers = [[Option<Move>; 2]; MAX_PLY];
+
+/// `mv` caused a cutoff at the ply these killers belong to.
+fn remember_killer(killers: &mut [Option<Move>; 2], mv: Move) {
+    if killers[0] != Some(mv) {
+        killers[1] = killers[0];
+        killers[0] = Some(mv);
+    }
 }
 
-impl Ordering {
-    fn new() -> Ordering {
-        Ordering {
-            killers: [[None; 2]; MAX_PLY],
-            history: [[[0; 64]; 64]; 2],
-        }
+/// The guess at how good `mv` is, used to pick the order. `before` is how
+/// the position was reached.
+fn order_score(
+    board: &Board,
+    mv: Move,
+    killers: [Option<Move>; 2],
+    history: &History,
+    before: Before,
+) -> i32 {
+    match mv.promoted_to() {
+        // Promoting to a rook or bishop is almost never better than
+        // a queen, and a knight only in rare tactics, so try them last.
+        Some(kind) if kind != PieceKind::Queen => return UNDERPROMOTION + mvv_lva(board, mv),
+        Some(_) => return TACTICAL_BASE + mvv_lva(board, mv),
+        None => {}
     }
-
-    /// The guess at how good `mv` is, used only to pick the order.
-    fn order_score(&self, board: &Board, mv: Move, ply: usize) -> i32 {
-        match mv.promoted_to() {
-            // Promoting to a rook or bishop is almost never better than
-            // a queen, and a knight only in rare tactics, so try them last.
-            Some(kind) if kind != PieceKind::Queen => return UNDERPROMOTION + mvv_lva(board, mv),
-            Some(_) => return TACTICAL_BASE + mvv_lva(board, mv),
-            None => {}
-        }
-        if mv.is_capture() {
-            let base = if loses_material(board, mv) {
-                LOSING_CAPTURE
-            } else {
-                TACTICAL_BASE
-            };
-            return base + mvv_lva(board, mv);
-        }
-        let killers = self.killers[ply];
-        if killers[0] == Some(mv) {
-            KILLER_1
-        } else if killers[1] == Some(mv) {
-            KILLER_2
+    if mv.is_capture() {
+        let base = if loses_material(board, mv) {
+            LOSING_CAPTURE
         } else {
-            self.history[board.side_to_move.index()][mv.from().index()][mv.to().index()]
-        }
+            TACTICAL_BASE
+        };
+        return base + mvv_lva(board, mv);
     }
-
-    /// A quiet move caused a beta cutoff at `ply` with `depth` plies
-    /// left to search.
-    fn record_cutoff(&mut self, side: Color, mv: Move, ply: usize, depth: u32) {
-        let killers = &mut self.killers[ply];
-        if killers[0] != Some(mv) {
-            killers[1] = killers[0];
-            killers[0] = Some(mv);
-        }
-
-        // Deeper cutoffs save more work, so they count for more. Depth
-        // squared is the usual weight: a cutoff near the root is worth
-        // far more than one just above the leaves.
-        let entry = &mut self.history[side.index()][mv.from().index()][mv.to().index()];
-        *entry += (depth * depth) as i32;
-        if *entry >= HISTORY_MAX {
-            // Halve everything rather than clamp, so the moves keep
-            // their order relative to each other.
-            for row in self.history.iter_mut().flatten() {
-                for value in row.iter_mut() {
-                    *value /= 2;
-                }
-            }
-        }
+    if killers[0] == Some(mv) {
+        KILLER_1
+    } else if killers[1] == Some(mv) {
+        KILLER_2
+    } else {
+        history.score(board, mv, before)
     }
 }
 
@@ -1133,8 +1168,8 @@ mod tests {
 
     /// The score the search uses at the root.
     fn evaluate(board: &Board) -> i32 {
-        let mut tt = TranspositionTable::new(1);
-        SearchState::new(board, &[], Limits::depth(1), &mut tt, &UNDISTURBED).evaluate(board, 0)
+        let mut memory = Memory::new(1);
+        SearchState::new(board, &[], Limits::depth(1), &mut memory, &UNDISTURBED).evaluate(board, 0)
     }
 
     fn best(fen: &str, depth: u32) -> (String, i32) {
@@ -1239,8 +1274,8 @@ mod tests {
         // White to move, already a pawn up on material, nothing to take:
         // quiescence is just the evaluation.
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
-        let mut tt = TranspositionTable::new(1);
-        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
+        let mut memory = Memory::new(1);
+        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
         assert_eq!(
             quiescence(&quiet, -INFINITY, INFINITY, 0, None, &mut state),
             evaluate(&quiet)
@@ -1250,7 +1285,7 @@ mod tests {
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
+        let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
         let q = quiescence(&b, -INFINITY, INFINITY, 0, None, &mut state);
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
@@ -1283,8 +1318,8 @@ mod tests {
                     exact: true,
                     ..Limits::depth(depth)
                 };
-                let mut tt = TranspositionTable::new(1);
-                let ab = deepen(&b, &[], limits, &mut tt, &UNDISTURBED, |_| {});
+                let mut memory = Memory::new(1);
+                let ab = deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| {});
                 let nm = search_negamax(&b, depth);
                 assert_eq!(ab.best_move, nm.best_move, "{fen} depth {depth}");
                 assert_eq!(ab.score, nm.score, "{fen} depth {depth}");
@@ -1313,14 +1348,14 @@ mod tests {
 
     #[test]
     fn pruning_cuts_nodes() {
-        // Depth 6 takes about 24 thousand nodes. Without null moves it's
-        // about 27 thousand, without late move reductions 42, without
-        // either half of futility pruning over 25, and with losing
-        // captures in the quiescence search 45.
+        // Depth 6 takes about 34 thousand nodes. Without null moves it's
+        // about 41 thousand, without late move reductions 51, without
+        // either half of futility pruning over 35, without late move
+        // pruning 62, and with losing captures in the quiescence search 62.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 25_000, "{}", r.nodes);
+        assert!(r.nodes < 34_500, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys
@@ -1337,8 +1372,8 @@ mod tests {
 
     fn is_repetition(fen: &str, moves: &str, root_ply: usize) -> bool {
         let (board, keys) = play(fen, moves);
-        let mut tt = TranspositionTable::new(1);
-        let mut state = SearchState::new(&board, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
+        let mut memory = Memory::new(1);
+        let mut state = SearchState::new(&board, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
         state.root = root_ply;
         let ply = (keys.len() - root_ply) as i32;
         state.keys = keys;
@@ -1366,13 +1401,13 @@ mod tests {
         let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
         let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8");
         // One table for all, the way it is in a game.
-        let mut tt = TranspositionTable::new(1);
+        let mut memory = Memory::new(1);
         for depth in 1..=4 {
             let r = deepen(
                 &board,
                 &keys,
                 Limits::depth(depth),
-                &mut tt,
+                &mut memory,
                 &UNDISTURBED,
                 |_| {},
             );
@@ -1387,12 +1422,12 @@ mod tests {
         // third time.
         let fen = "6k1/5ppp/8/8/8/8/R4PPP/6K1 w - - 0 1";
         let (board, keys) = play(fen, "g1h1 g8h8 h1g1 h8g8 g1h1 g8h8 h1g1 h8g8 g1h1");
-        let mut tt = TranspositionTable::new(1);
+        let mut memory = Memory::new(1);
         let r = deepen(
             &board,
             &keys,
             Limits::depth(1),
-            &mut tt,
+            &mut memory,
             &UNDISTURBED,
             |_| {},
         );
@@ -1418,9 +1453,9 @@ mod tests {
     fn table_saves_work() {
         // King and pawn endings are full of transpositions.
         let b = Board::from_fen("8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1").unwrap();
-        let mut tt = TranspositionTable::new(1);
-        let first = deepen(&b, &[], Limits::depth(8), &mut tt, &UNDISTURBED, |_| {});
-        let again = deepen(&b, &[], Limits::depth(8), &mut tt, &UNDISTURBED, |_| {});
+        let mut memory = Memory::new(1);
+        let first = deepen(&b, &[], Limits::depth(8), &mut memory, &UNDISTURBED, |_| {});
+        let again = deepen(&b, &[], Limits::depth(8), &mut memory, &UNDISTURBED, |_| {});
         assert_eq!(first.score, again.score);
         assert!(
             again.nodes * 5 < first.nodes,
@@ -1434,14 +1469,14 @@ mod tests {
     fn mates_in_time_with_a_kept_table() {
         // King and rook against king, both sides played with one table.
         let mut board = Board::from_fen("8/8/8/3k4/8/8/8/R3K3 w - - 0 1").unwrap();
-        let mut tt = TranspositionTable::new(1);
+        let mut memory = Memory::new(1);
         let mut keys = Vec::new();
         for _ in 0..100 {
             let r = deepen(
                 &board,
                 &keys,
                 Limits::depth(8),
-                &mut tt,
+                &mut memory,
                 &UNDISTURBED,
                 |_| {},
             );
@@ -1461,8 +1496,15 @@ mod tests {
         let control = Control::default();
         control.stop.store(true, atomic::Ordering::Relaxed);
         let b = Board::startpos();
-        let mut tt = TranspositionTable::new(1);
-        let r = deepen(&b, &[], Limits::depth(MAX_DEPTH), &mut tt, &control, |_| {});
+        let mut memory = Memory::new(1);
+        let r = deepen(
+            &b,
+            &[],
+            Limits::depth(MAX_DEPTH),
+            &mut memory,
+            &control,
+            |_| {},
+        );
         assert!(b.legal_moves().contains(&r.best_move.unwrap()));
         assert!(r.nodes <= CLOCK_INTERVAL);
 
@@ -1470,7 +1512,7 @@ mod tests {
             nodes: Some(1_000),
             ..Limits::depth(MAX_DEPTH)
         };
-        let r = deepen(&b, &[], limits, &mut tt, &UNDISTURBED, |_| {});
+        let r = deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| {});
         assert!(r.nodes <= 1_000, "{}", r.nodes);
     }
 
@@ -1496,11 +1538,11 @@ mod tests {
         // take the knight on b5 with the pawn. PxQ first, then RxQ,
         // then PxN, and the quiet moves after all of them.
         let b = Board::from_fen("4k3/8/8/1n1q4/2P5/8/3R4/4K3 w - - 0 1").unwrap();
-        let ordering = Ordering::new();
+        let history = History::new();
         let mut moves = b.legal_moves();
         let mut scores = [0; MAX_MOVES];
         for (i, &mv) in moves.iter().enumerate() {
-            scores[i] = ordering.order_score(&b, mv, 1);
+            scores[i] = order_score(&b, mv, [None; 2], &history, [None; 2]);
         }
         let order: Vec<String> = (0..moves.len())
             .map(|i| pick_best(&mut moves, &mut scores, i).to_string())
@@ -1512,8 +1554,16 @@ mod tests {
     fn losing_captures_come_after_quiet_moves() {
         // The pawn on d5 is protected, the one on a2 isn't.
         let b = Board::from_fen("4k3/8/4p3/3p4/8/8/p2Q4/4K3 w - - 0 1").unwrap();
-        let ordering = Ordering::new();
-        let score = |mv| ordering.order_score(&b, b.parse_move(mv).unwrap(), 1);
+        let history = History::new();
+        let score = |mv| {
+            order_score(
+                &b,
+                b.parse_move(mv).unwrap(),
+                [None; 2],
+                &history,
+                [None; 2],
+            )
+        };
         assert!(score("d2a2") > score("d2d3"));
         assert!(score("d2d5") < score("d2d3"));
     }
