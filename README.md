@@ -8,11 +8,11 @@ Its strength against three engines from the CCRL Blitz rating list:
 
 | Time per game | Elo | Games |
 | --- | --- | --- |
-| 1 second | 3082 ± 25 | 1,200 |
-| 1 minute | 3166 ± 74 | 180 |
+| 1 second | 3261 ± 38 | 1,200 |
+| 1 minute | 3296 ± 91 | 180 |
 | 10 minutes | 3374 ± 246 | 35 |
 
-The margins only cover luck in the games.
+The margins only cover luck in the games. Mayfly scored about 95% at 1 second and at 1 minute, so those ratings are rough. The 10-minute games were played by an earlier version.
 
 The main ideas behind it:
 
