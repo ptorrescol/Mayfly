@@ -90,6 +90,14 @@
 //! ways to. So a position in check is searched one ply deeper, which costs
 //! little and keeps an attack from being cut off halfway.
 //!
+//! Singular extensions: sometimes one move is good and all the others are
+//! clearly worse, such as the only way out of a threat or a sacrifice that
+//! works. A lot depends on such a move, so it is searched one ply deeper.
+//! To find out, the search looks at the position a second time without the
+//! table's best move, about half as deep, and checks whether anything else
+//! comes close. If instead some other move also reaches beta, the position
+//! has two good moves and is skipped.
+//!
 //! Pondering: while the opponent thinks, search the position after the
 //! reply we expect. The clock doesn't count until they really play it
 //! ("ponderhit"). The time limits then apply as if the search had been on
@@ -173,6 +181,15 @@ const LMR_FULL_MOVES: usize = 3;
 /// A quiet move with a history score this far from zero is searched one
 /// ply deeper or less deep than other late moves.
 const LMR_HISTORY: i32 = 14_000;
+
+/// Singular extensions are used from this many plies above the leaves.
+const SINGULAR_MIN_DEPTH: u32 = 6;
+
+/// How much older, in plies, the table's score of the best move may be.
+const SINGULAR_MAX_AGE: u32 = 3;
+
+/// How much worse all the other moves have to be, for every ply still to go.
+const SINGULAR_MARGIN: i32 = 1;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
 /// extra time.
@@ -275,6 +292,9 @@ struct SearchState<'a> {
     nodes: u64,
     killers: Killers,
     history: &'a mut History,
+    /// A move the next call of `alpha_beta` has to leave out, to find out
+    /// how good the others are. See singular extensions.
+    excluded: Option<Move>,
     /// The move played at each ply of the line being searched, None for a
     /// pass.
     played: [Option<Played>; PLAYED_SIZE],
@@ -325,6 +345,7 @@ impl<'a> SearchState<'a> {
             nodes: 0,
             killers: [[None; 2]; MAX_PLY],
             history: &mut memory.history,
+            excluded: None,
             played: [None; PLAYED_SIZE],
             tt: &mut memory.table,
             limits,
@@ -697,6 +718,10 @@ fn alpha_beta(
     if state.visit() {
         return 0;
     }
+    // With a move left out the result isn't the position's real score. So
+    // then nothing is looked up or stored, and nothing is skipped early.
+    let excluded = state.excluded.take();
+    let whole = excluded.is_none();
     // A draw score has to respect the window like any other.
     if state.repeats(board, ply) {
         return 0.clamp(alpha, beta);
@@ -706,7 +731,7 @@ fn alpha_beta(
     // of this search, or a long series of checks would never end.
     let in_check = board.in_check();
     let exact = state.limits.exact;
-    if in_check && !exact && ply < 2 * state.root_depth as i32 {
+    if in_check && !exact && whole && ply < 2 * state.root_depth as i32 {
         depth += 1;
     }
 
@@ -717,8 +742,10 @@ fn alpha_beta(
     let key = state.keys[state.root + ply as usize];
     let mut first = None;
     let mut known_eval = None;
+    let mut table_score = None;
     if let Some(entry) = state.tt.get(key, ply) {
         if ply > 1
+            && whole
             && board.halfmove_clock < TT_MAX_CLOCK
             && let Some(score) = entry.cutoff(depth, alpha, beta)
         {
@@ -726,6 +753,12 @@ fn alpha_beta(
         }
         first = entry.best_move;
         known_eval = entry.eval;
+        if entry.bound != Bound::Upper
+            && entry.depth + SINGULAR_MAX_AGE >= depth
+            && entry.score.abs() < MATE_THRESHOLD
+        {
+            table_score = Some(entry.score);
+        }
     }
 
     // Many positions are settled before the first move is tried. So for now
@@ -775,6 +808,7 @@ fn alpha_beta(
     // is wanted, when mates are involved, or in pawn endings, where having
     // to move can cost everything.
     if !exact
+        && whole
         && depth <= REVERSE_FUTILITY_MAX_DEPTH
         && beta - alpha == 1
         && beta.abs() < MATE_THRESHOLD
@@ -789,6 +823,7 @@ fn alpha_beta(
     // position already looks good enough. When the fifty-move rule is
     // close a pass would hide it, since it resets the clock.
     if can_pass
+        && whole
         && !exact
         && depth >= NULL_MOVE_MIN_DEPTH
         && board.halfmove_clock < TT_MAX_CLOCK
@@ -858,6 +893,37 @@ fn alpha_beta(
     let mut best_move = None;
     for i in 0..moves.len() {
         let mv = pick_best(&mut moves, &mut scores, i);
+        if excluded == Some(mv) {
+            continue;
+        }
+        // Singular extension, see the top of the file. The limit on the
+        // ply is the same as for checks, and in check the depth has been
+        // extended already.
+        let mut move_depth = depth - 1;
+        if !exact
+            && whole
+            && !in_check
+            && first == Some(mv)
+            && depth >= SINGULAR_MIN_DEPTH
+            && ply < 2 * state.root_depth as i32
+            && let Some(table_score) = table_score
+        {
+            let target = table_score - SINGULAR_MARGIN * depth as i32;
+            state.excluded = Some(mv);
+            let half = (depth - 1) / 2;
+            let others = alpha_beta(board, half, target - 1, target, ply, false, state);
+            if state.stopped {
+                return 0;
+            }
+            if others < target {
+                move_depth += 1;
+            } else if target >= beta && beta - alpha == 1 {
+                return beta;
+            } else if table_score >= beta {
+                // Not the only good move, but probably good enough.
+                move_depth -= 1;
+            }
+        }
         // Decide what to skip before playing the move: most quiet moves
         // near the end of the search go no further than this.
         let quiet = is_quiet(mv);
@@ -891,19 +957,19 @@ fn alpha_beta(
             && !in_check
             && !quiet_check
         {
-            let reduced = (depth - 1)
+            let reduced = move_depth
                 .saturating_sub(late_move_reduction(depth, i, scores[i]))
                 .max(1);
             score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
             full_depth = score > alpha && !state.stopped;
         }
         if full_depth {
-            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, ply + 1, true, state);
+            score = -alpha_beta(&next, move_depth, -alpha - 1, -alpha, ply + 1, true, state);
         }
         // It does, but by how much? If the window was one point wide to
         // begin with, that is already answered.
         if i == 0 || (score > alpha && score < beta && !state.stopped) {
-            score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
+            score = -alpha_beta(&next, move_depth, -beta, -alpha, ply + 1, true, state);
         }
         if state.stopped {
             return 0;
@@ -924,7 +990,9 @@ fn alpha_beta(
                 bound: Bound::Lower,
                 eval: known_eval,
             };
-            state.tt.put(key, ply, entry);
+            if whole {
+                state.tt.put(key, ply, entry);
+            }
             return beta;
         }
         if quiet {
@@ -934,6 +1002,9 @@ fn alpha_beta(
             alpha = score;
             best_move = Some(mv);
         }
+    }
+    if !whole {
+        return alpha;
     }
     let bound = if best_move.is_some() {
         Bound::Exact

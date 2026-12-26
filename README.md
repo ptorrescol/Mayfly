@@ -95,12 +95,13 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Neural network | +423 ± 31 |
 | Faster code | +165 ± 19 |
 | Remembering good replies | +17 ± 13 |
+| Looking deeper when only one move is good | +16 ± 12 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
 The faster code gives exactly the same answers, but looks at almost twice as many positions per second. It played 1,000 games against the version before it.
 
-Some ideas didn't make it because they gave no gain: aspiration windows, counting attackers near the king, and tuning again on newer games.
+Some ideas didn't make it because they gave no gain: aspiration windows, counting attackers near the king, tuning again on newer games, and correcting the network's score by what the search found in similar positions.
 
 ## How to use it
 
@@ -133,7 +134,7 @@ Mayfly searches one move deep, then two, then three, until its time is up (itera
 - **Positions it has seen before** are remembered in a transposition table.
 - **The most promising moves come first**, because then more of the others can be skipped: the best move from last time, then good captures, killer moves, quiet moves by how well they have done so far, and captures that lose material last. A quiet move is judged on its own, as a reply to the opponent's last move and as a follow-up to Mayfly's own last move.
 - **Unpromising moves get less work**: null-move pruning, futility pruning, late move pruning and late move reductions. Quiet moves that often failed before get even less, and ones that often worked get more.
-- **Checks get more**: a position in check is searched one move deeper.
+- **Checks and only moves get more**: a position in check is searched one move deeper, and so is a move that is clearly better than all the others (singular extensions).
 
 Code: `search.rs`, `history.rs`, `see.rs`, `tt.rs`
 
