@@ -93,8 +93,11 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Opening book | +32 ± 16 |
 | Faster legal move check | +61 ± 36 |
 | Neural network | +423 ± 31 |
+| Faster code | +165 ± 19 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
+
+The faster code gives exactly the same answers, but looks at almost twice as many positions per second. It played 1,000 games against the version before it.
 
 Some ideas didn't make it because they gave no gain: aspiration windows, counting attackers near the king, and tuning again on newer games.
 
