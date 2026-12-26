@@ -808,20 +808,25 @@ fn alpha_beta(
     let quiet_limit = LATE_MOVE_LIMITS[depth.min(LATE_MOVE_MAX_DEPTH) as usize];
     let mut quiets = 0;
 
+    let check_squares = board.check_squares();
     let mut best_move = None;
     for i in 0..moves.len() {
         let mv = pick_best(&mut moves, &mut scores, i);
-        let mut next = board.clone();
-        next.make_move(mv);
-        if futile && i > 0 && is_quiet(mv) && !next.in_check() {
+        // Decide what to skip before playing the move: most quiet moves
+        // near the end of the search go no further than this.
+        let quiet = is_quiet(mv);
+        let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
+        if futile && i > 0 && quiet && !quiet_check {
             continue;
         }
-        if is_quiet(mv) {
+        if quiet {
             quiets += 1;
-            if skip_late && quiets > quiet_limit && !next.in_check() {
+            if skip_late && quiets > quiet_limit && !quiet_check {
                 continue;
             }
         }
+        let mut next = board.clone();
+        next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
@@ -833,10 +838,10 @@ fn alpha_beta(
         if !exact
             && depth >= LMR_MIN_DEPTH
             && i >= LMR_FULL_MOVES
-            && is_quiet(mv)
+            && quiet
             && scores[i] < KILLER_2
             && !in_check
-            && !next.in_check()
+            && !quiet_check
         {
             let reduced = (depth - 1)
                 .saturating_sub(late_move_reduction(depth, i))
@@ -860,7 +865,7 @@ fn alpha_beta(
             // avoid this position. No need to try the other moves.
             // If it was a quiet move, remember it: it will probably be
             // good in other positions too.
-            if is_quiet(mv) {
+            if quiet {
                 state
                     .ordering
                     .record_cutoff(board.side_to_move, mv, ply_index, depth);

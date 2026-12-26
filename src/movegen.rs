@@ -163,7 +163,7 @@ impl Board {
         let us = self.side_to_move;
         let danger = self.king_danger();
         if !danger.in_check {
-            let free = self.color(us) & !danger.pinned;
+            let free = self.color(us) & !danger.pins.pieces;
             let pawns = free & self.kind(PieceKind::Pawn);
             let ahead = match us {
                 Color::White => pawns << 8,
@@ -206,20 +206,20 @@ impl Board {
         };
 
         // A pinned knight can never stay on the line.
-        for from in self.pieces(us, PieceKind::Knight) & !danger.pinned {
+        for from in self.pieces(us, PieceKind::Knight) & !danger.pins.pieces {
             add(from, knight_attacks(from) & targets);
         }
         for from in self.pieces(us, PieceKind::Bishop) {
             let to = bishop_attacks(from, occupied) & targets;
-            add(from, to & danger.line_of(from));
+            add(from, to & danger.pins.line_of(from));
         }
         for from in self.pieces(us, PieceKind::Rook) {
             let to = rook_attacks(from, occupied) & targets;
-            add(from, to & danger.line_of(from));
+            add(from, to & danger.pins.line_of(from));
         }
         for from in self.pieces(us, PieceKind::Queen) {
             let to = queen_attacks(from, occupied) & targets;
-            add(from, to & danger.line_of(from));
+            add(from, to & danger.pins.line_of(from));
         }
         add(danger.king, self.king_steps(danger.king, wanted));
 
@@ -249,13 +249,11 @@ impl Board {
         let them = us.flip();
         let king = self.king_square(us);
         let occupied = self.occupied();
-        let queens = self.pieces(them, PieceKind::Queen);
         let mut danger = KingDanger {
             king,
             in_check: false,
             answers: Bitboard::FULL,
-            pinned: Bitboard::EMPTY,
-            pins: [(king, Bitboard::EMPTY); 8],
+            pins: Pins::new(king),
         };
 
         // Knights and pawns can only be taken.
@@ -267,7 +265,23 @@ impl Board {
 
         // The others may have something in between. If it is nothing, that's
         // a check. If it is one piece of ours, that piece is pinned.
-        let mut pins = 0;
+        self.for_each_line(king, them, |slider, between| {
+            let line = between | slider.into();
+            let shields = between & occupied;
+            if shields.is_empty() {
+                danger.check(line);
+            } else if shields.count() == 1 && !(shields & self.color(us)).is_empty() {
+                danger.pins.add(shields, line);
+            }
+        });
+        danger
+    }
+
+    /// Finds the bishops, rooks and queens of `by` that would attack `king`
+    /// if nothing stood in the way. Calls `f` with each of them and the
+    /// squares in between.
+    fn for_each_line(&self, king: Square, by: Color, mut f: impl FnMut(Square, Bitboard)) {
+        let queens = self.pieces(by, PieceKind::Queen);
         for (attacks, kind) in [
             (
                 rook_attacks as fn(Square, Bitboard) -> Bitboard,
@@ -275,21 +289,54 @@ impl Board {
             ),
             (bishop_attacks, PieceKind::Bishop),
         ] {
-            let sliders = self.pieces(them, kind) | queens;
+            let sliders = self.pieces(by, kind) | queens;
             for slider in attacks(king, Bitboard::EMPTY) & sliders {
                 let between = attacks(king, slider.into()) & attacks(slider, king.into());
-                let line = between | slider.into();
-                let shields = between & occupied;
-                if shields.is_empty() {
-                    danger.check(line);
-                } else if shields.count() == 1 && !(shields & self.color(us)).is_empty() {
-                    danger.pinned |= shields;
-                    danger.pins[pins] = (shields.lsb().unwrap(), line);
-                    pins += 1;
-                }
+                f(slider, between);
             }
         }
-        danger
+    }
+
+    /// Where the side to move has to go to give check. That is the same
+    /// for all its moves, so it is only worked out once.
+    pub fn check_squares(&self) -> CheckSquares {
+        let us = self.side_to_move;
+        let king = self.king_square(us.flip());
+        let occupied = self.occupied();
+        let diagonal = bishop_attacks(king, occupied);
+        let straight = rook_attacks(king, occupied);
+        let mut squares = CheckSquares {
+            of: [
+                pawn_attacks(us.flip(), king),
+                knight_attacks(king),
+                diagonal,
+                straight,
+                diagonal | straight,
+                Bitboard::EMPTY,
+            ],
+            shields: Pins::new(king),
+        };
+        self.for_each_line(king, us, |_, between| {
+            let shields = between & occupied;
+            if shields.count() == 1 && !(shields & self.color(us)).is_empty() {
+                squares.shields.add(shields, between);
+            }
+        });
+        squares
+    }
+
+    /// Whether a move that doesn't capture or promote gives check, without
+    /// playing it. `squares` are the ones of this position.
+    pub fn quiet_move_checks(&self, mv: Move, squares: &CheckSquares) -> bool {
+        if mv.is_castle() {
+            // Moves two pieces, so it's easier to look afterwards.
+            let mut after = self.clone();
+            after.make_move(mv);
+            return after.in_check();
+        }
+        let (from, to) = (mv.from(), mv.to());
+        let kind = self.piece_on(from).unwrap().kind;
+        squares.of[kind.index()].contains(to) || !squares.shields.line_of(from).contains(to)
     }
 
     /// Finds the legal move written in UCI notation, e.g. "e2e4" or
@@ -336,7 +383,7 @@ impl Board {
 
         for to in single & danger.answers {
             let from = from_of(to, 1);
-            if !danger.line_of(from).contains(to) {
+            if !danger.pins.line_of(from).contains(to) {
                 continue;
             }
             if promo_rank.contains(to) {
@@ -349,13 +396,13 @@ impl Board {
         }
         for to in double & danger.answers {
             let from = from_of(to, 2);
-            if danger.line_of(from).contains(to) {
+            if danger.pins.line_of(from).contains(to) {
                 moves.push(Move::new(from, to, Move::DOUBLE_PUSH));
             }
         }
 
         for from in pawns {
-            let targets = enemy & danger.answers & danger.line_of(from);
+            let targets = enemy & danger.answers & danger.pins.line_of(from);
             for to in pawn_attacks(us, from) & targets {
                 if promo_rank.contains(to) {
                     for &kind in promotions {
@@ -438,10 +485,8 @@ struct KingDanger {
     /// or in between. Every square when there is none, and no square
     /// against two checks at once.
     answers: Bitboard,
-    pinned: Bitboard,
-    /// Each pinned piece and the squares it can still go to. There are at
-    /// most eight, one for each direction. Unused ones hold the king.
-    pins: [(Square, Bitboard); 8],
+    /// Our pieces that shield the king.
+    pins: Pins,
 }
 
 impl KingDanger {
@@ -449,15 +494,50 @@ impl KingDanger {
         self.in_check = true;
         self.answers &= answers;
     }
+}
 
-    /// The squares a pin leaves to the piece on `sq`.
+/// Pieces that shield a king from a slider, and the squares they can go to
+/// without opening the line.
+struct Pins {
+    pieces: Bitboard,
+    /// At most eight, one for each direction. Unused ones hold the king.
+    lines: [(Square, Bitboard); 8],
+    count: usize,
+}
+
+impl Pins {
+    fn new(king: Square) -> Pins {
+        Pins {
+            pieces: Bitboard::EMPTY,
+            lines: [(king, Bitboard::EMPTY); 8],
+            count: 0,
+        }
+    }
+
+    /// `piece` is the set with just that piece.
+    fn add(&mut self, piece: Bitboard, line: Bitboard) {
+        self.pieces |= piece;
+        self.lines[self.count] = (piece.lsb().unwrap(), line);
+        self.count += 1;
+    }
+
+    /// The squares left to the piece on `sq`: all of them if it isn't one
+    /// of the shields.
     fn line_of(&self, sq: Square) -> Bitboard {
-        if !self.pinned.contains(sq) {
+        if !self.pieces.contains(sq) {
             return Bitboard::FULL;
         }
-        let pin = self.pins.iter().find(|pin| pin.0 == sq);
+        let pin = self.lines.iter().find(|pin| pin.0 == sq);
         pin.expect("every pinned piece has a line").1
     }
+}
+
+/// See `Board::check_squares`.
+pub struct CheckSquares {
+    /// For each kind of piece, the squares it gives check from.
+    of: [Bitboard; 6],
+    /// Our pieces that give check by getting out of the way.
+    shields: Pins,
 }
 
 #[cfg(test)]
@@ -549,6 +629,15 @@ mod tests {
         fn walk(b: &Board, depth: u32) {
             let all = b.legal_moves();
             assert_eq!(b.has_legal_move(), !all.is_empty(), "{}", b.to_fen());
+            let squares = b.check_squares();
+            for &mv in &all {
+                if !mv.is_capture() && mv.promoted_to().is_none() {
+                    let mut next = b.clone();
+                    next.make_move(mv);
+                    let checks = b.quiet_move_checks(mv, &squares);
+                    assert_eq!(checks, next.in_check(), "{mv} in {}", b.to_fen());
+                }
+            }
             let mut captures = all.clone();
             captures.retain(|mv| match mv.promoted_to() {
                 Some(kind) => kind == PieceKind::Queen,
@@ -572,6 +661,8 @@ mod tests {
             "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
             "7k/5Q2/8/8/8/8/8/K7 b - - 0 1",
+            "5k2/8/8/2N5/B2R4/8/3N1B2/R3K2R w KQ - 0 1",
+            "3k4/8/8/3P4/8/3K4/3R4/8 w - - 0 1",
             "8/8/8/8/8/5k2/5p2/5K2 w - - 0 1",
         ] {
             walk(&board(fen), 2);
