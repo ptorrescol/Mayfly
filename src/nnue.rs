@@ -20,6 +20,8 @@
 //! All the arithmetic is in whole numbers. The first layer is scaled by
 //! `QA` and the second by `QB`.
 
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
 use std::sync::LazyLock;
 
 use crate::board::Board;
@@ -191,16 +193,39 @@ impl Accumulators {
         while !self.0[last].ready {
             last -= 1;
         }
-        for i in last + 1..=ply {
-            let (before, after) = self.0.split_at_mut(i);
-            let (before, after) = (&before[i - 1], &mut after[0]);
+        if last == ply {
+            return output(&self.0[ply].sums, board);
+        }
+        for i in last + 1..ply {
+            let (before, after) = self.last_step(i);
             for view in Color::ALL {
                 let v = view.index();
                 update(&before.sums[v], &mut after.sums[v], view, &after.change);
             }
-            after.ready = true;
         }
-        output(&self.0[ply].sums, board)
+        // The last step gives the score along the way.
+        let (before, after) = self.last_step(ply);
+        let bucket = bucket(board);
+        let total = Color::ALL.map(|view| {
+            let v = view.index();
+            let weights = weights(bucket, view, board);
+            update_and_sum(
+                &before.sums[v],
+                &mut after.sums[v],
+                view,
+                &after.change,
+                weights,
+            )
+        });
+        score(total, bucket)
+    }
+
+    /// The accumulators before and after the move that led to `ply`. The
+    /// caller brings the second one up to date.
+    fn last_step(&mut self, ply: usize) -> (&Accumulator, &mut Accumulator) {
+        let (before, after) = self.0.split_at_mut(ply);
+        after[0].ready = true;
+        (&before[ply - 1], &mut after[0])
     }
 }
 
@@ -224,43 +249,81 @@ fn add_up(board: &Board) -> [Row; 2] {
     })
 }
 
-fn update(before: &Row, after: &mut Row, view: Color, change: &Change) {
+/// The rows that `change` takes away and the ones it adds.
+fn rows(view: Color, change: &Change) -> [[Option<&'static Row>; 2]; 2] {
     let net = &*NETWORK;
-    let row = |input: Option<Input>| input.map(|input| net.row(view, input));
-    let (off, on) = (change.off.map(row), change.on.map(row));
+    [change.off, change.on].map(|side| side.map(|input| input.map(|input| net.row(view, input))))
+}
+
+fn update(before: &Row, after: &mut Row, view: Color, change: &Change) {
+    let [off, on] = rows(view, change);
     #[cfg(target_arch = "x86_64")]
-    if net.avx2 {
+    if NETWORK.avx2 {
         // Safe because the processor was asked whether it can do this.
         return unsafe { switch_rows_avx2(before, after, off, on) };
     }
     switch_rows(before, after, off, on);
 }
 
+/// Does `update` and returns the weighted sum of the result.
+fn update_and_sum(
+    before: &Row,
+    after: &mut Row,
+    view: Color,
+    change: &Change,
+    weights: &Row,
+) -> i32 {
+    let [off, on] = rows(view, change);
+    #[cfg(target_arch = "x86_64")]
+    if NETWORK.avx2 {
+        // Safe for the same reason as in `update`.
+        return unsafe { switch_and_sum_avx2(before, after, off, on, weights) };
+    }
+    switch_rows(before, after, off, on);
+    weighted_sum(after, weights)
+}
+
 fn output(sums: &[Row; 2], board: &Board) -> i32 {
-    let net = &*NETWORK;
-    let bucket = (board.occupied().count() as usize - 2) / 4;
-    let us = board.side_to_move.index();
-    let sums = [&sums[us], &sums[1 - us]];
-    let sum = |side: usize| {
-        let weights = &net.outputs[bucket][side];
+    let bucket = bucket(board);
+    let total = Color::ALL.map(|view| {
+        let (sums, weights) = (&sums[view.index()], weights(bucket, view, board));
         #[cfg(target_arch = "x86_64")]
-        if net.avx2 {
+        if NETWORK.avx2 {
             // Safe for the same reason as in `update`.
-            return unsafe { weighted_sum_avx2(sums[side], weights) };
+            return unsafe { weighted_sum_avx2(sums, weights) };
         }
-        weighted_sum(sums[side], weights)
-    };
+        weighted_sum(sums, weights)
+    });
+    score(total, bucket)
+}
+
+fn bucket(board: &Board) -> usize {
+    (board.occupied().count() as usize - 2) / 4
+}
+
+/// The second layer's weights for one of the two views.
+fn weights(bucket: usize, view: Color, board: &Board) -> &'static Row {
+    &NETWORK.outputs[bucket][(view != board.side_to_move) as usize]
+}
+
+/// Turns the weighted sums of both views into the score.
+fn score(total: [i32; 2], bucket: usize) -> i32 {
+    let net = &*NETWORK;
     // Squaring brought in one QA too many.
-    let total = sum(0).wrapping_add(sum(1)) / QA + net.output_bias[bucket];
+    let total = total[0].wrapping_add(total[1]) / QA + net.output_bias[bucket];
     let score = total as i64 * net.scale / (QA * QB) as i64;
     (score as i32).clamp(-MAX_SCORE, MAX_SCORE)
 }
 
-// The two loops where the time goes. The compiler turns them into
-// instructions that handle many numbers at once. Processors with AVX2, all
-// but the oldest, do 16 at a time, but a program for every processor can't
-// assume it. So each loop is compiled twice, and `Network::avx2` says which
-// one to use.
+// The loops where the time goes. The compiler turns them into instructions
+// that handle many numbers at once. Processors with AVX2, all but the
+// oldest, do 16 at a time, but a program for every processor can't assume
+// it. So there are two versions, and `Network::avx2` says which one to use.
+//
+// `switch_rows` is simply compiled twice. For the weighted sum the compiler
+// only finds a way to do 8 at a time, so its AVX2 version is written out by
+// hand. So is the one that does both in a single pass, which saves reading
+// all the sums back from memory.
 
 #[inline(always)]
 fn switch_rows(before: &Row, after: &mut Row, off: [Option<&Row>; 2], on: [Option<&Row>; 2]) {
@@ -319,7 +382,89 @@ unsafe fn switch_rows_avx2(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn weighted_sum_avx2(sums: &Row, weights: &Row) -> i32 {
-    weighted_sum(sums, weights)
+    let mut totals = [_mm256_setzero_si256(); 4];
+    for at in (0..HIDDEN).step_by(LANES) {
+        let (sum, weight) = unsafe { (load(sums, at), load(weights, at)) };
+        let total = &mut totals[at / LANES % 4];
+        *total = _mm256_add_epi32(*total, product(sum, weight));
+    }
+    add_lanes(totals)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn switch_and_sum_avx2(
+    before: &Row,
+    after: &mut Row,
+    off: [Option<&Row>; 2],
+    on: [Option<&Row>; 2],
+    weights: &Row,
+) -> i32 {
+    // The same loop for each kind of move, so that none has to ask inside
+    // the loop how many rows there are.
+    macro_rules! switch_and_sum {
+        ($($switch:ident $row:ident),*) => {{
+            let mut totals = [_mm256_setzero_si256(); 4];
+            for at in (0..HIDDEN).step_by(LANES) {
+                let (sum, weight) = unsafe { (load(before, at), load(weights, at)) };
+                $(let sum = $switch(sum, unsafe { load($row, at) });)*
+                unsafe { _mm256_store_si256(after.0.as_mut_ptr().add(at).cast(), sum) };
+                let total = &mut totals[at / LANES % 4];
+                *total = _mm256_add_epi32(*total, product(sum, weight));
+            }
+            add_lanes(totals)
+        }};
+    }
+    use {_mm256_add_epi16 as add, _mm256_sub_epi16 as sub};
+    match (off, on) {
+        ([Some(a), None], [Some(b), None]) => switch_and_sum!(sub a, add b),
+        ([Some(a), Some(c)], [Some(b), None]) => switch_and_sum!(sub a, sub c, add b),
+        ([Some(a), Some(c)], [Some(b), Some(d)]) => switch_and_sum!(sub a, sub c, add b, add d),
+        _ => switch_and_sum!(),
+    }
+}
+
+/// How many numbers of 16 bits an AVX2 instruction handles.
+#[cfg(target_arch = "x86_64")]
+const LANES: usize = 16;
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(HIDDEN.is_multiple_of(4 * LANES));
+
+/// Reads `LANES` numbers. `at` has to be a multiple of that, and below
+/// `HIDDEN`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn load(row: &Row, at: usize) -> __m256i {
+    unsafe { _mm256_load_si256(row.0.as_ptr().add(at).cast()) }
+}
+
+/// One step of `weighted_sum`. The last instruction also adds up
+/// neighbours, so 8 numbers of 32 bits come out.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn product(sums: __m256i, weights: __m256i) -> __m256i {
+    let clipped = _mm256_max_epi16(sums, _mm256_setzero_si256());
+    let clipped = _mm256_min_epi16(clipped, _mm256_set1_epi16(QA as i16));
+    _mm256_madd_epi16(_mm256_mullo_epi16(clipped, weights), clipped)
+}
+
+/// Adds up everything. There are four totals because the processor can
+/// work on them at the same time, while a single one would have to wait
+/// for each addition.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn add_lanes([a, b, c, d]: [__m256i; 4]) -> i32 {
+    let all = _mm256_add_epi32(_mm256_add_epi32(a, b), _mm256_add_epi32(c, d));
+    let four = _mm_add_epi32(
+        _mm256_castsi256_si128(all),
+        _mm256_extracti128_si256::<1>(all),
+    );
+    let two = _mm_add_epi32(four, _mm_unpackhi_epi64(four, four));
+    let one = _mm_add_epi32(two, _mm_shuffle_epi32::<1>(two));
+    _mm_cvtsi128_si32(one)
 }
 
 fn has_avx2() -> bool {
@@ -409,6 +554,30 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if has_avx2() {
             assert_eq!(unsafe { weighted_sum_avx2(&sums, &weights) } as i64, slow);
+        }
+    }
+
+    #[test]
+    fn one_pass_equals_two() {
+        let row = |step: usize| Row(std::array::from_fn(|i| (i * step % 401) as i16 - 200));
+        let (before, weights) = (row(37), Row(row(53).0.map(|w| w.clamp(-127, 127))));
+        let (a, b, c, d) = (&row(11), &row(17), &row(23), &row(29));
+        for (off, on) in [
+            ([None, None], [None, None]),
+            ([Some(a), None], [Some(b), None]),
+            ([Some(a), Some(c)], [Some(b), None]),
+            ([Some(a), Some(c)], [Some(b), Some(d)]),
+        ] {
+            let mut two = row(1);
+            switch_rows(&before, &mut two, off, on);
+            let total = weighted_sum(&two, &weights);
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2() {
+                let mut one = row(1);
+                let sum = unsafe { switch_and_sum_avx2(&before, &mut one, off, on, &weights) };
+                assert!(one.0 == two.0);
+                assert_eq!(sum, total);
+            }
         }
     }
 
