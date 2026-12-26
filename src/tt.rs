@@ -7,7 +7,11 @@
 //! The table is one big array. A position's hash decides which slot it
 //! uses, so looking one up is a single memory access. There are far more
 //! positions than slots, so they overwrite each other all the time. The
-//! full hash is stored too, to tell whose result is in the slot.
+//! hash is stored too, to tell whose result is in the slot.
+//!
+//! The evaluation of the position is kept as well. Even when the result
+//! can't be used, because a deeper search is needed now, that saves asking
+//! the network again.
 
 use crate::moves::Move;
 use crate::search::MATE_THRESHOLD;
@@ -33,7 +37,12 @@ pub enum Bound {
 /// 16 bytes, so four of them fit in a cache line.
 #[derive(Clone, Copy, Default)]
 struct Slot {
-    key: u64,
+    /// The last 48 bits of the hash. The first 16 are not missed: there
+    /// are at least 2^16 slots, so two hashes that differ only there never
+    /// share one.
+    key: [u16; 3],
+    /// `NO_EVAL` if it isn't known.
+    eval: i16,
     /// `Move::default()` (a1a1) stands for "no move".
     mv: Move,
     score: i16,
@@ -41,6 +50,12 @@ struct Slot {
     bound: Bound,
     /// Which search wrote this.
     age: u8,
+}
+
+const NO_EVAL: i16 = i16::MIN;
+
+fn short_key(key: u64) -> [u16; 3] {
+    [key as u16, (key >> 16) as u16, (key >> 32) as u16]
 }
 
 /// What the table knows about a position.
@@ -51,6 +66,8 @@ pub struct Entry {
     pub score: i32,
     pub depth: u32,
     pub bound: Bound,
+    /// The static evaluation, if the search needed it.
+    pub eval: Option<i32>,
 }
 
 impl Entry {
@@ -104,7 +121,7 @@ impl TranspositionTable {
     /// `ply` is the distance from the root, see `score_to_table`.
     pub fn get(&self, key: u64, ply: i32) -> Option<Entry> {
         let slot = &self.slots[self.index(key)];
-        if slot.key != key || slot.bound == Bound::Empty {
+        if slot.key != short_key(key) || slot.bound == Bound::Empty {
             return None;
         }
         Some(Entry {
@@ -112,6 +129,7 @@ impl TranspositionTable {
             score: score_from_table(slot.score as i32, ply),
             depth: slot.depth as u32,
             bound: slot.bound,
+            eval: (slot.eval != NO_EVAL).then_some(slot.eval as i32),
         })
     }
 
@@ -127,11 +145,12 @@ impl TranspositionTable {
         // guess is still better than nothing.
         let mv = match entry.best_move {
             Some(mv) => mv,
-            None if slot.key == key => slot.mv,
+            None if slot.key == short_key(key) => slot.mv,
             None => Move::default(),
         };
         *slot = Slot {
-            key,
+            key: short_key(key),
+            eval: entry.eval.map_or(NO_EVAL, |eval| eval as i16),
             mv,
             score: score_to_table(entry.score, ply) as i16,
             depth: entry.depth as u8,
@@ -176,6 +195,7 @@ mod tests {
             score,
             depth,
             bound,
+            eval: None,
         }
     }
 
@@ -212,6 +232,34 @@ mod tests {
         assert!(tt.get(43, 3).is_none());
         tt.clear();
         assert!(tt.get(42, 3).is_none());
+    }
+
+    #[test]
+    fn remembers_the_evaluation() {
+        let mut tt = TranspositionTable::new(1);
+        for eval in [None, Some(0), Some(-321), Some(10_000)] {
+            tt.put(
+                7,
+                0,
+                Entry {
+                    eval,
+                    ..entry(5, 1, Bound::Upper)
+                },
+            );
+            assert_eq!(tt.get(7, 0).unwrap().eval, eval);
+        }
+    }
+
+    /// The table stores only part of the hash. The slot has to give away
+    /// the rest, even in the smallest table.
+    #[test]
+    fn tells_all_hashes_apart() {
+        let mut tt = TranspositionTable::new(1);
+        let key = 0x1234_5678_9abc_def0;
+        tt.put(key, 0, entry(5, 1, Bound::Exact));
+        for bit in 0..64 {
+            assert!(tt.get(key ^ 1 << bit, 0).is_none(), "bit {bit}");
+        }
     }
 
     #[test]

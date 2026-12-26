@@ -618,7 +618,7 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
     if depth == 0 {
         // Same capture search as alpha-beta uses, with a window that
         // cuts nothing off, so the two searches still agree exactly.
-        return quiescence(board, -INFINITY, INFINITY, ply, state);
+        return quiescence(board, -INFINITY, INFINITY, ply, None, state);
     }
 
     let mut best = -INFINITY;
@@ -670,6 +670,7 @@ fn alpha_beta(
     // a position of the game, and that has to be looked at.
     let key = state.keys[state.root + ply as usize];
     let mut first = None;
+    let mut known_eval = None;
     if let Some(entry) = state.tt.get(key, ply) {
         if ply > 1
             && board.halfmove_clock < TT_MAX_CLOCK
@@ -678,6 +679,7 @@ fn alpha_beta(
             return score;
         }
         first = entry.best_move;
+        known_eval = entry.eval;
     }
 
     let mut moves = board.legal_moves();
@@ -688,7 +690,8 @@ fn alpha_beta(
         return 0.clamp(alpha, beta);
     }
     if depth == 0 {
-        let score = quiescence(board, alpha, beta, ply, state);
+        let eval = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
+        let score = quiescence(board, alpha, beta, ply, Some(eval), state);
         if state.stopped {
             return 0;
         }
@@ -707,6 +710,7 @@ fn alpha_beta(
                 score,
                 depth,
                 bound,
+                eval: Some(eval),
             },
         );
         return score;
@@ -716,7 +720,7 @@ fn alpha_beta(
     let eval = if in_check {
         -INFINITY
     } else {
-        state.evaluate(board, ply)
+        *known_eval.get_or_insert_with(|| state.evaluate(board, ply))
     };
 
     // Reverse futility, see the top of the file. Not when the exact score
@@ -760,6 +764,7 @@ fn alpha_beta(
                 score: beta,
                 depth,
                 bound: Bound::Lower,
+                eval: known_eval,
             };
             state.tt.put(key, ply, entry);
             return beta;
@@ -856,6 +861,7 @@ fn alpha_beta(
                 score: beta,
                 depth,
                 bound: Bound::Lower,
+                eval: known_eval,
             };
             state.tt.put(key, ply, entry);
             return beta;
@@ -878,6 +884,7 @@ fn alpha_beta(
             score: alpha,
             depth,
             bound,
+            eval: known_eval,
         },
     );
     alpha
@@ -905,12 +912,21 @@ fn late_move_reduction(depth: u32, move_index: usize) -> u32 {
 /// Known simplification: when in check, standing pat isn't really
 /// allowed (the side to move must get out of check), and only captures
 /// are tried. Handling that properly can come later.
-fn quiescence(board: &Board, mut alpha: i32, beta: i32, ply: i32, state: &mut SearchState) -> i32 {
+///
+/// `known_eval` is the evaluation of `board`, if the caller has it.
+fn quiescence(
+    board: &Board,
+    mut alpha: i32,
+    beta: i32,
+    ply: i32,
+    known_eval: Option<i32>,
+    state: &mut SearchState,
+) -> i32 {
     if state.visit() {
         return 0;
     }
 
-    let stand_pat = state.evaluate(board, ply);
+    let stand_pat = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
     if stand_pat >= beta {
         return beta;
     }
@@ -935,7 +951,7 @@ fn quiescence(board: &Board, mut alpha: i32, beta: i32, ply: i32, state: &mut Se
         let mut next = board.clone();
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
-        let score = -quiescence(&next, -beta, -alpha, ply + 1, state);
+        let score = -quiescence(&next, -beta, -alpha, ply + 1, None, state);
         if state.stopped {
             return 0;
         }
@@ -1217,7 +1233,7 @@ mod tests {
         let mut tt = TranspositionTable::new(1);
         let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
         assert_eq!(
-            quiescence(&quiet, -INFINITY, INFINITY, 0, &mut state),
+            quiescence(&quiet, -INFINITY, INFINITY, 0, None, &mut state),
             evaluate(&quiet)
         );
         assert_eq!(state.nodes, 1);
@@ -1226,7 +1242,7 @@ mod tests {
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
         let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut tt, &UNDISTURBED);
-        let q = quiescence(&b, -INFINITY, INFINITY, 0, &mut state);
+        let q = quiescence(&b, -INFINITY, INFINITY, 0, None, &mut state);
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
 
