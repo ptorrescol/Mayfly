@@ -9,6 +9,7 @@
 
 use crate::attacks::pawn_attacks;
 use crate::board::Board;
+use crate::moves::Move;
 use crate::types::{Color, Piece, PieceKind, Square};
 
 struct Keys {
@@ -81,6 +82,24 @@ impl Board {
         }
         key
     }
+
+    /// The key after `mv`, without playing it. Only a guess: it leaves out
+    /// castling rights, en passant and the rook's part in castling.
+    pub fn likely_hash_after(&self, mv: Move) -> u64 {
+        let (from, to) = (mv.from(), mv.to());
+        let piece = self.piece_on(from).unwrap();
+        let after = Piece::new(piece.color, mv.promoted_to().unwrap_or(piece.kind));
+        let captured = self.piece_on(to).map_or(0, |piece| piece_key(piece, to));
+        self.pieces_key()
+            ^ KEYS.castling[self.castling.0 as usize]
+            ^ piece_key(piece, from)
+            ^ piece_key(after, to)
+            ^ captured
+            ^ match self.side_to_move {
+                Color::White => KEYS.black_to_move,
+                Color::Black => 0,
+            }
+    }
 }
 
 #[cfg(test)]
@@ -97,6 +116,17 @@ mod tests {
 
     fn hash(fen: &str) -> u64 {
         Board::from_fen(fen).unwrap().hash()
+    }
+
+    #[test]
+    fn guesses_the_key_of_ordinary_moves() {
+        let board = after("e2e4 d7d5 g1f3");
+        for text in ["d5e4", "b8c6", "a7a6", "c8g4"] {
+            let mv = board.parse_move(text).unwrap();
+            let mut next = board.clone();
+            next.make_move(mv);
+            assert_eq!(board.likely_hash_after(mv), next.hash(), "{text}");
+        }
     }
 
     #[test]

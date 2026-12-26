@@ -118,6 +118,22 @@ impl TranspositionTable {
         ((key as u128 * self.slots.len() as u128) >> 64) as usize
     }
 
+    /// Tells the processor to fetch the slot of `key` from memory, which
+    /// takes as long as hundreds of instructions. It does that on the side,
+    /// so asking early means less waiting in `get`.
+    pub fn prefetch(&self, key: u64) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let slot: *const Slot = &self.slots[self.index(key)];
+            // Safe because it changes nothing and every x86-64 processor
+            // can do it.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(slot.cast()) };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = key;
+    }
+
     /// `ply` is the distance from the root, see `score_to_table`.
     pub fn get(&self, key: u64, ply: i32) -> Option<Entry> {
         let slot = &self.slots[self.index(key)];

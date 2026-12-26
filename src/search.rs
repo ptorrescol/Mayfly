@@ -825,6 +825,7 @@ fn alpha_beta(
                 continue;
             }
         }
+        state.tt.prefetch(board.likely_hash_after(mv));
         let mut next = board.clone();
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
