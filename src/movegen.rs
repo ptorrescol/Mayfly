@@ -25,6 +25,7 @@ use crate::board::{Board, CastlingRights};
 use crate::moves::{Move, MoveList};
 use crate::types::{Color, Piece, PieceKind, Square};
 
+/// The queen comes first, so that the captures can do with one.
 const PROMOTION_PIECES: [PieceKind; 4] = [
     PieceKind::Queen,
     PieceKind::Rook,
@@ -146,15 +147,52 @@ impl Board {
 
     /// All legal moves in this position.
     pub fn legal_moves(&self) -> MoveList {
+        self.generate::<false>()
+    }
+
+    /// Legal captures and queen promotions: the moves that change the
+    /// material balance, which is what quiescence search looks at.
+    /// Underpromotions are left out; they almost never beat a queen.
+    pub fn legal_captures(&self) -> MoveList {
+        self.generate::<true>()
+    }
+
+    /// Whether there is any legal move, so whether it isn't mate or
+    /// stalemate. Nearly always one piece is enough to know.
+    pub fn has_legal_move(&self) -> bool {
+        let us = self.side_to_move;
+        let danger = self.king_danger();
+        if !danger.in_check {
+            let free = self.color(us) & !danger.pinned;
+            let pawns = free & self.kind(PieceKind::Pawn);
+            let ahead = match us {
+                Color::White => pawns << 8,
+                Color::Black => pawns >> 8,
+            };
+            if !(ahead & !self.occupied()).is_empty() {
+                return true;
+            }
+            let mut knights = free & self.kind(PieceKind::Knight);
+            if knights.any(|from| !(knight_attacks(from) & !self.color(us)).is_empty()) {
+                return true;
+            }
+        }
+        !self.legal_moves().is_empty()
+    }
+
+    /// The legal moves, or with `CAPTURES` only the ones described at
+    /// `legal_captures`.
+    fn generate<const CAPTURES: bool>(&self) -> MoveList {
         let mut moves = MoveList::new();
         let us = self.side_to_move;
         let own = self.color(us);
         let enemy = self.color(us.flip());
         let occupied = self.occupied();
         let danger = self.king_danger();
-        let targets = !own & danger.answers;
+        let wanted = if CAPTURES { enemy } else { !own };
+        let targets = wanted & danger.answers;
 
-        self.pawn_moves(&mut moves, &danger);
+        self.pawn_moves::<CAPTURES>(&mut moves, &danger);
 
         let mut add = |from: Square, to: Bitboard| {
             for to in to {
@@ -183,9 +221,9 @@ impl Board {
             let to = queen_attacks(from, occupied) & targets;
             add(from, to & danger.line_of(from));
         }
-        add(danger.king, self.king_steps(danger.king, !own));
+        add(danger.king, self.king_steps(danger.king, wanted));
 
-        if !danger.in_check {
+        if !CAPTURES && !danger.in_check {
             self.castling_moves(&mut moves);
         }
         moves
@@ -254,21 +292,6 @@ impl Board {
         danger
     }
 
-    /// Legal captures and queen promotions: the moves that change the
-    /// material balance, which is what quiescence search looks at.
-    /// Underpromotions are left out; they almost never beat a queen.
-    ///
-    /// For now this just filters the full legal move list. A generator
-    /// that only produces captures would be faster.
-    pub fn legal_captures(&self) -> MoveList {
-        let mut moves = self.legal_moves();
-        moves.retain(|mv| match mv.promoted_to() {
-            Some(kind) => kind == PieceKind::Queen,
-            None => mv.is_capture(),
-        });
-        moves
-    }
-
     /// Finds the legal move written in UCI notation, e.g. "e2e4" or
     /// "e7e8q". Returns None if there is no such legal move.
     pub fn parse_move(&self, text: &str) -> Option<Move> {
@@ -278,7 +301,7 @@ impl Board {
             .find(|m| m.to_string() == text)
     }
 
-    fn pawn_moves(&self, moves: &mut MoveList, danger: &KingDanger) {
+    fn pawn_moves<const CAPTURES: bool>(&self, moves: &mut MoveList, danger: &KingDanger) {
         let us = self.side_to_move;
         let pawns = self.pieces(us, PieceKind::Pawn);
         let enemy = self.color(us.flip());
@@ -299,6 +322,16 @@ impl Board {
                 (single, double, Bitboard::RANK_1, 8)
             }
         };
+        let (single, double) = if CAPTURES {
+            (single & promo_rank, Bitboard::EMPTY)
+        } else {
+            (single, double)
+        };
+        let promotions = if CAPTURES {
+            &PROMOTION_PIECES[..1]
+        } else {
+            &PROMOTION_PIECES[..]
+        };
         let from_of = |to: Square, steps: i8| Square::new((to.index() as i8 + back * steps) as u8);
 
         for to in single & danger.answers {
@@ -307,7 +340,7 @@ impl Board {
                 continue;
             }
             if promo_rank.contains(to) {
-                for kind in PROMOTION_PIECES {
+                for &kind in promotions {
                     moves.push(Move::promotion(from, to, kind, false));
                 }
             } else {
@@ -325,7 +358,7 @@ impl Board {
             let targets = enemy & danger.answers & danger.line_of(from);
             for to in pawn_attacks(us, from) & targets {
                 if promo_rank.contains(to) {
-                    for kind in PROMOTION_PIECES {
+                    for &kind in promotions {
                         moves.push(Move::promotion(from, to, kind, true));
                     }
                 } else {
@@ -506,6 +539,42 @@ mod tests {
         ];
         for (fen, expected) in cases {
             assert_eq!(board(fen).legal_moves().len(), expected, "{fen}");
+        }
+    }
+
+    /// Follows the moves a few plies deep and compares the shortcuts with
+    /// the full list.
+    #[test]
+    fn shortcuts_agree_with_the_full_list() {
+        fn walk(b: &Board, depth: u32) {
+            let all = b.legal_moves();
+            assert_eq!(b.has_legal_move(), !all.is_empty(), "{}", b.to_fen());
+            let mut captures = all.clone();
+            captures.retain(|mv| match mv.promoted_to() {
+                Some(kind) => kind == PieceKind::Queen,
+                None => mv.is_capture(),
+            });
+            assert!(
+                b.legal_captures().iter().eq(captures.iter()),
+                "{}",
+                b.to_fen()
+            );
+            if depth > 0 {
+                for &mv in &all {
+                    let mut next = b.clone();
+                    next.make_move(mv);
+                    walk(&next, depth - 1);
+                }
+            }
+        }
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "7k/5Q2/8/8/8/8/8/K7 b - - 0 1",
+            "8/8/8/8/8/5k2/5p2/5K2 w - - 0 1",
+        ] {
+            walk(&board(fen), 2);
         }
     }
 

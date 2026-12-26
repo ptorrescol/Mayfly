@@ -682,14 +682,15 @@ fn alpha_beta(
         known_eval = entry.eval;
     }
 
-    let mut moves = board.legal_moves();
-    if moves.is_empty() {
-        return if in_check { -MATE + ply } else { 0 };
-    }
-    if fifty_moves(board) {
-        return 0.clamp(alpha, beta);
-    }
+    // The last ply doesn't try the moves. It only has to know that there
+    // is one, which is much quicker to find out.
     if depth == 0 {
+        if !board.has_legal_move() {
+            return if in_check { -MATE + ply } else { 0 };
+        }
+        if fifty_moves(board) {
+            return 0.clamp(alpha, beta);
+        }
         let eval = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
         let score = quiescence(board, alpha, beta, ply, Some(eval), state);
         if state.stopped {
@@ -714,6 +715,14 @@ fn alpha_beta(
             },
         );
         return score;
+    }
+
+    let mut moves = board.legal_moves();
+    if moves.is_empty() {
+        return if in_check { -MATE + ply } else { 0 };
+    }
+    if fifty_moves(board) {
+        return 0.clamp(alpha, beta);
     }
 
     // In check the evaluation says little, so there it isn't used.
