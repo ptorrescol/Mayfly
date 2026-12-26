@@ -682,15 +682,16 @@ fn alpha_beta(
         known_eval = entry.eval;
     }
 
-    // The last ply doesn't try the moves. It only has to know that there
-    // is one, which is much quicker to find out.
+    // Many positions are settled before the first move is tried. So for now
+    // only find out whether there is one, which is much quicker than
+    // listing them all.
+    if !board.has_legal_move() {
+        return if in_check { -MATE + ply } else { 0 };
+    }
+    if fifty_moves(board) {
+        return 0.clamp(alpha, beta);
+    }
     if depth == 0 {
-        if !board.has_legal_move() {
-            return if in_check { -MATE + ply } else { 0 };
-        }
-        if fifty_moves(board) {
-            return 0.clamp(alpha, beta);
-        }
         let eval = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
         let score = quiescence(board, alpha, beta, ply, Some(eval), state);
         if state.stopped {
@@ -715,14 +716,6 @@ fn alpha_beta(
             },
         );
         return score;
-    }
-
-    let mut moves = board.legal_moves();
-    if moves.is_empty() {
-        return if in_check { -MATE + ply } else { 0 };
-    }
-    if fifty_moves(board) {
-        return 0.clamp(alpha, beta);
     }
 
     // In check the evaluation says little, so there it isn't used.
@@ -780,6 +773,7 @@ fn alpha_beta(
         }
     }
 
+    let mut moves = board.legal_moves();
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
