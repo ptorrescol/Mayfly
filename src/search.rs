@@ -238,6 +238,10 @@ const EXCHANGE_CAPTURE: i32 = 90;
 /// this far below alpha.
 const CAPTURE_MARGIN: i32 = 150;
 
+/// A position without a best move in the table is searched one ply less
+/// deep from this depth on.
+const NO_MOVE_MIN_DEPTH: i32 = 4;
+
 /// Reductions are added up in parts of a ply this small.
 const PLY: i32 = 1024;
 
@@ -996,6 +1000,14 @@ fn alpha_beta(
     }
     if state.stopped {
         return 0;
+    }
+
+    // Without a best move from the table the order is mostly guesswork. So
+    // look less deeply now. If the position comes up again there will be
+    // one.
+    if !exact && whole && first.is_none() && depth >= NO_MOVE_MIN_DEPTH && (main_line || likely_cut)
+    {
+        depth -= 1;
     }
 
     let mut moves = board.legal_moves();
