@@ -25,7 +25,8 @@
 //! "horizon effect"). So at depth 0 we keep searching, but only captures,
 //! until the position is quiet and the evaluation can be trusted. Captures
 //! that lose material (see `see`) are left out: nobody has to play them,
-//! and there are a lot of them.
+//! and there are a lot of them. So are captures that win too little to
+//! matter. A side in check has to get out of it first, with any move.
 //!
 //! The evaluation is a small neural network (see `nnue`). Only when a side
 //! has nothing but its king left do the handwritten rules take over (see
@@ -232,6 +233,10 @@ const LATE_MOVE_BASE: i32 = 3;
 const EXCHANGE_MAX_DEPTH: i32 = 10;
 const EXCHANGE_QUIET: i32 = 30;
 const EXCHANGE_CAPTURE: i32 = 90;
+
+/// The quiescence search skips a capture that would still leave the score
+/// this far below alpha.
+const CAPTURE_MARGIN: i32 = 150;
 
 /// Reductions are added up in parts of a ply this small.
 const PLY: i32 = 1024;
@@ -840,23 +845,21 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
 /// Plain negamax. `ply` is how many moves we are from the root, used to
 /// score nearer mates higher.
 fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 {
+    if depth == 0 {
+        // Same capture search as alpha-beta uses, with a window that
+        // cuts nothing off, so the two searches still agree exactly.
+        return quiescence(board, -INFINITY, INFINITY, ply, None, state);
+    }
     state.nodes += 1;
     if state.repeats(board, ply) {
         return 0;
     }
-    // Check for mate and stalemate before stopping at depth 0, so that a
-    // mate on the last move searched is still seen as a mate.
     let moves = board.legal_moves();
     if moves.is_empty() {
         return if board.in_check() { -MATE + ply } else { 0 };
     }
     if fifty_moves(board) {
         return 0;
-    }
-    if depth == 0 {
-        // Same capture search as alpha-beta uses, with a window that
-        // cuts nothing off, so the two searches still agree exactly.
-        return quiescence(board, -INFINITY, INFINITY, ply, None, state);
     }
 
     let mut best = -INFINITY;
@@ -898,6 +901,9 @@ fn alpha_beta(
     let exact = state.limits.exact;
     if in_check && !exact && whole && ply < 2 * state.root_depth {
         depth += 1;
+    }
+    if depth <= 0 {
+        return quiescence(board, alpha, beta, ply, None, state);
     }
     if state.visit() {
         return 0;
@@ -950,23 +956,6 @@ fn alpha_beta(
     }
     if fifty_moves(board) {
         return 0;
-    }
-
-    if depth <= 0 {
-        let eval = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
-        let score = quiescence(board, alpha, beta, ply, Some(eval), state);
-        if state.stopped {
-            return 0;
-        }
-        let entry = Entry {
-            best_move: None,
-            score,
-            depth: 0,
-            bound: bound(score, alpha, beta),
-            eval: Some(eval),
-        };
-        state.tt.put(key, ply, entry);
-        return score;
     }
 
     // In check the evaluation says little, so there it isn't used. A score
@@ -1347,52 +1336,121 @@ static LOGARITHMS: LazyLock<[f32; 256]> =
 /// "Stand pat": the side to move is never forced to capture, so it can
 /// always settle for the static evaluation. That makes the evaluation a
 /// lower bound on the score, and if it already reaches beta we can stop.
+/// The exception is a side in check: it has to answer, so all its moves
+/// are looked at, until one is found that doesn't get it mated.
 ///
 /// There is no depth limit: every capture removes a piece, so capture
 /// sequences always run out.
 ///
-/// Captures that lose material are skipped. A sacrifice that works is
-/// then only seen by the main search, a little later.
+/// Two kinds of capture are skipped. The ones that lose material, so a
+/// sacrifice that works is only seen by the main search, a little later.
+/// And the ones that win too little to reach alpha, even with something
+/// extra on top.
 ///
-/// Known simplification: when in check, standing pat isn't really
-/// allowed (the side to move must get out of check), and only captures
-/// are tried. Handling that properly can come later.
-///
-/// `known_eval` is what the network says about `board`, if the caller knows.
+/// `network` is what the network says about `board`, if the caller knows.
 fn quiescence(
     board: &Board,
     mut alpha: i32,
     beta: i32,
     ply: i32,
-    known_eval: Option<i32>,
+    mut network: Option<i32>,
     state: &mut SearchState,
 ) -> i32 {
-    if state.visit() {
+    if state.visit() || state.repeats(board, ply) {
+        return 0;
+    }
+    if ply >= LAST_PLY {
+        return state.evaluate(board, ply);
+    }
+
+    // The table is used like in `alpha_beta`.
+    let exact = state.limits.exact;
+    let key = state.keys[state.root + ply as usize];
+    let known = state.tt.get(key, ply);
+    if let Some(entry) = known
+        && ply > 1
+        && !exact
+        && beta - alpha == 1
+        && board.halfmove_clock < TT_MAX_CLOCK
+        && let Some(score) = entry.cutoff(0, alpha, beta)
+    {
+        return score;
+    }
+
+    let in_check = board.in_check();
+    let mut moves = if in_check {
+        board.legal_moves()
+    } else {
+        MoveList::new()
+    };
+    if in_check && moves.is_empty() {
+        return -MATE + ply;
+    }
+    if fifty_moves(board) {
         return 0;
     }
 
-    let network = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
-    let last = state.before(ply)[0];
-    let mut best = network + state.correction.get(board, last);
-    if best >= beta || ply >= LAST_PLY {
-        return best;
-    }
-    alpha = alpha.max(best);
-
-    // Only captures here, so killers and history don't apply: MVV-LVA
-    // alone decides the order.
-    let mut captures = board.legal_captures();
-    let mut scores = [0; MAX_MOVES];
-    for (i, &mv) in captures.iter().enumerate() {
-        scores[i] = mvv_lva(board, mv);
-    }
-
-    for i in 0..captures.len() {
-        let mv = pick_best(&mut captures, &mut scores, i);
-        // Whoever would lose material by capturing just doesn't.
-        if loses_material(board, mv) {
-            continue;
+    let old_alpha = alpha;
+    let before = state.before(ply);
+    let mut best = -INFINITY;
+    let mut best_move = None;
+    // What a capture gets us to at most, before counting what it wins.
+    let mut hope = -INFINITY;
+    if !in_check {
+        network = network.or(known.and_then(|entry| entry.eval));
+        let network = *network.get_or_insert_with(|| state.evaluate(board, ply));
+        let eval = network + state.correction.get(board, before[0]);
+        hope = eval + CAPTURE_MARGIN;
+        best = match known {
+            Some(entry) if !exact && !is_mate(entry.score) => entry.refine(eval),
+            _ => eval,
+        };
+        if best >= beta {
+            let entry = Entry {
+                best_move: None,
+                score: best,
+                depth: 0,
+                bound: Bound::Lower,
+                eval: Some(network),
+            };
+            state.tt.put(key, ply, entry);
+            return best;
         }
+        alpha = alpha.max(best);
+        moves = board.legal_captures();
+    }
+
+    let first = known.and_then(|entry| entry.best_move);
+    let mut scores = [0; MAX_MOVES];
+    for (i, &mv) in moves.iter().enumerate() {
+        scores[i] = if first == Some(mv) {
+            TABLE_MOVE
+        } else if is_quiet(mv) {
+            state.history.score(board, mv, before)
+        } else {
+            TACTICAL_BASE + mvv_lva(board, mv)
+        };
+    }
+
+    for i in 0..moves.len() {
+        let mv = pick_best(&mut moves, &mut scores, i);
+        // In check, skip nothing before there is a way out.
+        if !in_check || (best > -MATE_THRESHOLD && !exact) {
+            // The quiet moves come last, so these are all that's left.
+            if is_quiet(mv) {
+                break;
+            }
+            let most = hope + victim_value(board, mv);
+            if !in_check && !exact && most <= alpha && mv.promoted_to().is_none() {
+                best = best.max(most);
+                continue;
+            }
+            // Whoever would lose material by capturing just doesn't.
+            if loses_material(board, mv) {
+                continue;
+            }
+        }
+        state.tt.prefetch(board.likely_hash_after(mv));
         let mut next = board.clone();
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
@@ -1401,12 +1459,25 @@ fn quiescence(
         if state.stopped {
             return 0;
         }
-        best = best.max(score);
-        alpha = alpha.max(score);
-        if score >= beta {
-            break;
+        if score > best {
+            best = score;
+            if score > alpha {
+                alpha = score;
+                best_move = Some(mv);
+                if score >= beta {
+                    break;
+                }
+            }
         }
     }
+    let entry = Entry {
+        best_move,
+        score: best,
+        depth: 0,
+        bound: bound(best, old_alpha, beta),
+        eval: network,
+    };
+    state.tt.put(key, ply, entry);
     best
 }
 
