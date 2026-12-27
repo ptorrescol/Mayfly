@@ -82,14 +82,15 @@
 //! score. When the answer is "better after all", the move is searched
 //! again with the full window. The result is the same either way.
 //!
-//! Late move reductions: a quiet move far down the list is probably not
-//! the best one, so it is first searched less deeply than the rest. If it
-//! beats alpha anyway, the guess was wrong and it gets the full depth
-//! after all. This is a gamble like null-move pruning: a move that only
-//! turns out well a few moves later can be missed. But the time saved
-//! lets the whole search go deeper. How much less also depends on how the
-//! move has done before (see `history`): one that often turned out well is
-//! cut less, one that keeps failing is cut more.
+//! Late move reductions: a move far down the list is probably not the best
+//! one, so it is first searched less deeply than the rest. If it beats
+//! alpha anyway, the guess was wrong and it gets the full depth after all.
+//! This is a gamble like null-move pruning: a move that only turns out well
+//! a few moves later can be missed. But the time saved lets the whole
+//! search go deeper. How much less depends on many things: how late the
+//! move comes, how deep the search is, whether we are improving, how the
+//! move has done before (see `history`), and whether some other move is
+//! expected to settle the position anyway.
 //!
 //! Reverse futility pruning: near the end of the search, a side that is
 //! far ahead of what the opponent will allow is not going to lose all of
@@ -131,6 +132,7 @@
 //! answer comes at once. If they play something else, the search is thrown
 //! away, but what it found is still in the table.
 
+use std::sync::LazyLock;
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
@@ -215,19 +217,35 @@ const LATE_MOVE_MAX_DEPTH: i32 = 3;
 /// How many quiet moves are tried before that, by plies still to go.
 const LATE_MOVE_LIMITS: [u32; LATE_MOVE_MAX_DEPTH as usize + 1] = [0, 3, 6, 11];
 
+/// Reductions are added up in parts of a ply this small.
+const PLY: i32 = 1024;
+
 /// Late move reductions start this many plies above the leaves.
-const LMR_MIN_DEPTH: i32 = 3;
+const LMR_MIN_DEPTH: i32 = 2;
 
-/// The same for the moves of the position to play in. One ply later, so
-/// that short mates are found at the depth they need.
+/// The same for the moves of the position to play in, and how many of them
+/// always get the full depth. A little more careful, so that short mates
+/// are found at the depth they need.
 const ROOT_LMR_MIN_DEPTH: i32 = 4;
+const ROOT_LMR_FULL_MOVES: usize = 3;
 
-/// How many moves of a position always get the full depth.
-const LMR_FULL_MOVES: usize = 3;
+/// The size of the reductions in plies, see `late_move_reduction`.
+const LMR_QUIET_BASE: f32 = 0.8;
+const LMR_QUIET_DIVISOR: f32 = 2.3;
+const LMR_CAPTURE_DIVISOR: f32 = 3.3;
 
-/// A quiet move with a history score this far from zero is searched one
-/// ply deeper or less deep than other late moves.
-const LMR_HISTORY: i32 = 14_000;
+/// How much more, in parts of a `PLY`, when not improving.
+const LMR_NOT_IMPROVING: i32 = 512;
+
+/// A quiet move with this history score is searched one ply deeper, one
+/// with minus this one ply less deep, and in between in proportion.
+const LMR_HISTORY: i32 = 10_000;
+
+/// When a reduced search beats alpha, the full one goes a ply deeper than
+/// planned if the score is this much above the best so far, and a ply less
+/// deep if it isn't even this much above it.
+const LMR_MUCH_BETTER: i32 = 50;
+const LMR_HARDLY_BETTER: i32 = 8;
 
 /// Singular extensions are used from this many plies above the leaves.
 const SINGULAR_MIN_DEPTH: i32 = 6;
@@ -728,20 +746,20 @@ fn search_root_moves(
         let mut score = -INFINITY;
         if !state.limits.exact
             && depth >= ROOT_LMR_MIN_DEPTH
-            && i >= LMR_FULL_MOVES
+            && i >= ROOT_LMR_FULL_MOVES
             && is_quiet(mv)
             && !in_check
         {
-            let reduction = late_move_reduction(depth, i, 0) - 1;
+            let reduction = (late_move_reduction(depth, i + 1, true) / PLY - 1).max(0);
             let reduced = (depth - 1 - reduction).max(1);
-            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, 1, state);
+            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, 1, true, state);
             full_depth = score > alpha && reduction > 0;
         }
         if full_depth && !state.stopped {
-            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, 1, state);
+            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, 1, true, state);
         }
         if i == 0 || (score > alpha && !state.stopped) {
-            score = -alpha_beta(&next, depth - 1, -beta, -alpha, 1, state);
+            score = -alpha_beta(&next, depth - 1, -beta, -alpha, 1, false, state);
         }
         if state.stopped {
             break;
@@ -840,12 +858,17 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
 /// `beta` the returned score is exact, which is all the parent needs. A
 /// score of alpha or less means "at most this", one of beta or more "at
 /// least this".
+///
+/// `likely_cut` says that one of the moves is expected to reach beta. That
+/// is so for the replies to a move that isn't the best one, because one of
+/// them should show why not.
 fn alpha_beta(
     board: &Board,
     mut depth: i32,
     mut alpha: i32,
     mut beta: i32,
     ply: i32,
+    likely_cut: bool,
     state: &mut SearchState,
 ) -> i32 {
     // With a move left out the result isn't the position's real score. So
@@ -952,6 +975,7 @@ fn alpha_beta(
         at_first: eval,
         likely,
         improving: !in_check && state.improving(ply, eval),
+        likely_cut,
     };
 
     if !exact
@@ -1042,7 +1066,7 @@ fn alpha_beta(
             let target = entry.score - SINGULAR_MARGIN * depth;
             state.excluded = Some(mv);
             let half = (depth - 1) / 2;
-            let others = alpha_beta(board, half, target - 1, target, ply, state);
+            let others = alpha_beta(board, half, target - 1, target, ply, likely_cut, state);
             if state.stopped {
                 return 0;
             }
@@ -1065,26 +1089,47 @@ fn alpha_beta(
         // whether this one beats alpha.
         let mut full_depth = count > 1;
         let mut score = -INFINITY;
-        // Moves that give check or get out of it are too forcing to
-        // look at less closely, and killers have proved themselves.
-        if !exact
-            && depth >= LMR_MIN_DEPTH
-            && i >= LMR_FULL_MOVES
-            && quiet
-            && scores[i] < KILLER_2
-            && !in_check
-            && !quiet_check
-        {
-            let reduced = (move_depth - late_move_reduction(depth, i, scores[i])).max(1);
-            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, state);
-            full_depth = score > alpha && !state.stopped;
+        if !exact && depth >= LMR_MIN_DEPTH && count > 1 + main_line as i32 {
+            let mut reduction = late_move_reduction(depth, count as usize, quiet);
+            if !estimate.improving {
+                reduction += LMR_NOT_IMPROVING;
+            }
+            if main_line {
+                reduction -= PLY;
+            }
+            if likely_cut {
+                reduction += PLY;
+            }
+            // Moves that give check or get out of it are forcing, and
+            // killers have proved themselves.
+            if quiet_check || in_check {
+                reduction -= PLY;
+            }
+            if quiet {
+                reduction -= state.history.score(board, mv, before) * PLY / LMR_HISTORY;
+                if scores[i] >= KILLER_2 {
+                    reduction -= PLY;
+                }
+            }
+            let reduced = (move_depth - reduction / PLY).clamp(1, move_depth.max(1));
+            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
+            full_depth = score > alpha && reduced < move_depth && !state.stopped;
+            if full_depth {
+                // Much better than anything so far is worth a closer look,
+                // hardly better isn't worth all of it.
+                move_depth += (score > best + LMR_MUCH_BETTER) as i32;
+                move_depth -= (score < best + LMR_HARDLY_BETTER) as i32;
+                full_depth = reduced < move_depth;
+            }
         }
         if full_depth {
-            score = -alpha_beta(&next, move_depth, -alpha - 1, -alpha, ply + 1, state);
+            let cut = !likely_cut;
+            score = -alpha_beta(&next, move_depth, -alpha - 1, -alpha, ply + 1, cut, state);
         }
         // It does, but by how much? Off the main line that doesn't matter.
         if count == 1 || (main_line && score > alpha && !state.stopped) {
-            score = -alpha_beta(&next, move_depth, -beta, -alpha, ply + 1, state);
+            let cut = !main_line && !likely_cut;
+            score = -alpha_beta(&next, move_depth, -beta, -alpha, ply + 1, cut, state);
         }
         if state.stopped {
             return 0;
@@ -1164,6 +1209,7 @@ fn settle_early(
         at_first,
         likely,
         improving,
+        likely_cut,
     } = estimate;
 
     // Razoring.
@@ -1198,7 +1244,15 @@ fn settle_early(
         state.played[ply as usize] = None;
         let lead = ((likely - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
         let reduced = depth - NULL_MOVE_BASE - depth / NULL_MOVE_DEPTH_DIVISOR - lead;
-        let score = -alpha_beta(&next, reduced, -beta, -beta + 1, ply + 1, state);
+        let score = -alpha_beta(
+            &next,
+            reduced,
+            -beta,
+            -beta + 1,
+            ply + 1,
+            !likely_cut,
+            state,
+        );
         if state.stopped {
             return Some(0);
         }
@@ -1224,6 +1278,8 @@ struct Estimate {
     likely: i32,
     /// See the top of the file.
     improving: bool,
+    /// See `alpha_beta`.
+    likely_cut: bool,
 }
 
 /// What a score says that a search with this window came up with.
@@ -1237,17 +1293,23 @@ fn bound(score: i32, alpha: i32, beta: i32) -> Bound {
     }
 }
 
-/// How many plies less a late quiet move is searched. The later the move
-/// and the more depth there is to save, the bigger the cut. `history` is how
-/// well the move has done before.
-fn late_move_reduction(depth: i32, move_index: usize, history: i32) -> i32 {
-    let reduction = 1 + (depth >= 6) as i32 + (move_index >= 8) as i32;
-    if history >= LMR_HISTORY {
-        reduction - 1
+/// How much less deeply a late move is searched, in parts of a `PLY`. The
+/// later the move and the more depth there is to save, the bigger the cut.
+/// Both by their logarithm: the tenth move is a lot less likely to be the
+/// best than the second, but the thirtieth hardly less than the twentieth.
+fn late_move_reduction(depth: i32, count: usize, quiet: bool) -> i32 {
+    let log = LOGARITHMS[(depth as usize).min(255)] * LOGARITHMS[count.min(255)];
+    let reduction = if quiet {
+        LMR_QUIET_BASE + log / LMR_QUIET_DIVISOR
     } else {
-        reduction + (history <= -LMR_HISTORY) as i32
-    }
+        log / LMR_CAPTURE_DIVISOR
+    };
+    (reduction * PLY as f32) as i32
 }
+
+/// The natural logarithms of 1 to 255, worked out once.
+static LOGARITHMS: LazyLock<[f32; 256]> =
+    LazyLock::new(|| std::array::from_fn(|n| (n.max(1) as f32).ln()));
 
 /// Searches captures only, until the position is quiet. Same window
 /// rules as `alpha_beta`.
