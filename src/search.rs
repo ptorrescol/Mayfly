@@ -45,6 +45,11 @@
 //! always a finished move ready to play, and the best move of one depth
 //! is a very good first guess for the next.
 //!
+//! Aspiration windows: from one depth to the next the score usually hardly
+//! changes. So each depth starts by assuming it will be close to the last
+//! one, which is quicker to confirm than to find out from nothing. When it
+//! turns out to be wrong, the search is repeated with a wider window.
+//!
 //! Draws: a game is drawn when a position comes up for the third time, or
 //! after fifty moves each without a capture or pawn move. The search has
 //! to know, or it would happily repeat moves while a queen up. So it keeps
@@ -185,6 +190,10 @@ const LATE_MOVE_LIMITS: [u32; LATE_MOVE_MAX_DEPTH as usize + 1] = [0, 3, 6, 11];
 /// Late move reductions start this many plies above the leaves.
 const LMR_MIN_DEPTH: i32 = 3;
 
+/// The same for the moves of the position to play in. One ply later, so
+/// that short mates are found at the depth they need.
+const ROOT_LMR_MIN_DEPTH: i32 = 4;
+
 /// How many moves of a position always get the full depth.
 const LMR_FULL_MOVES: usize = 3;
 
@@ -200,6 +209,15 @@ const SINGULAR_MAX_AGE: i32 = 3;
 
 /// How much worse all the other moves have to be, for every ply still to go.
 const SINGULAR_MARGIN: i32 = 1;
+
+/// From this depth on the search starts with a narrow window around the
+/// last score.
+const ASPIRATION_MIN_DEPTH: i32 = 4;
+
+/// How far that window reaches to either side. It doubles each time the
+/// score falls outside, and beyond the maximum the window is dropped.
+const ASPIRATION_MARGIN: i32 = 25;
+const ASPIRATION_MARGIN_MAX: i32 = 400;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
 /// extra time.
@@ -510,7 +528,7 @@ pub fn deepen(
     let mut previous = Duration::ZERO;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
         state.root_depth = depth as i32;
-        let found = search_root(board, &moves, best.index, depth as i32, &mut state);
+        let found = search_root(board, &moves, best, depth as i32, &mut state);
         if state.stopped {
             // The best move of the last depth is tried first, so anything
             // found in an unfinished one is at least as good.
@@ -582,45 +600,117 @@ struct RootBest {
     score: i32,
 }
 
-/// Tries every root move at one depth, starting with `first`, the best
-/// move of the previous depth. If the search is stopped halfway this is
-/// the best move so far, or None if not even one was finished.
+/// Tries every root move at one depth, starting with the best move of the
+/// previous depth, `last`. The others follow in the order of how much work
+/// they were so far: a move that was hard to refute is the likeliest to
+/// turn out best after all.
+///
+/// The score usually changes little from one depth to the next. So the
+/// search starts with a narrow window around the last one, which prunes
+/// more (an "aspiration window"). If the score falls outside, the window is
+/// widened on that side and the search repeated.
+///
+/// If the search is stopped halfway this is the best move so far, or None
+/// if none was better than the window's lower end.
 fn search_root(
     board: &Board,
     moves: &[Move],
-    first: usize,
+    last: RootBest,
     depth: i32,
     state: &mut SearchState,
 ) -> Option<RootBest> {
+    let mut order: Vec<usize> = (0..moves.len()).filter(|&i| i != last.index).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(state.root_nodes[i]));
+    order.insert(0, last.index);
+
+    let (mut low, mut high) = (-INFINITY, INFINITY);
+    let mut margin = ASPIRATION_MARGIN;
+    if !state.limits.exact && depth >= ASPIRATION_MIN_DEPTH {
+        low = (last.score - margin).max(-INFINITY);
+        high = (last.score + margin).min(INFINITY);
+    }
+    let mut kept = None;
+    loop {
+        let (best, top) = search_root_moves(board, moves, &order, depth, low, high, state);
+        kept = best.or(kept);
+        if state.stopped {
+            return kept;
+        }
+        match best {
+            None => low = (top.min(low) - margin).max(-INFINITY),
+            Some(best) if best.score >= high && high < INFINITY => {
+                high = (best.score + margin).min(INFINITY);
+                order.retain(|&i| i != best.index);
+                order.insert(0, best.index);
+            }
+            Some(_) => return best,
+        }
+        margin *= 2;
+        if margin > ASPIRATION_MARGIN_MAX {
+            (low, high) = (-INFINITY, INFINITY);
+        }
+    }
+}
+
+/// Searches the root moves in the given order with the window from `alpha`
+/// to `beta`. Returns the best move, if any beat alpha, and the highest
+/// score seen.
+fn search_root_moves(
+    board: &Board,
+    moves: &[Move],
+    order: &[usize],
+    depth: i32,
+    mut alpha: i32,
+    beta: i32,
+    state: &mut SearchState,
+) -> (Option<RootBest>, i32) {
     state.nodes += 1;
-    let mut alpha = -INFINITY;
+    let in_check = board.in_check();
     let mut best = None;
-    let others = (0..moves.len()).filter(|&i| i != first);
-    for index in std::iter::once(first).chain(others) {
+    let mut top = -INFINITY;
+    for (i, &index) in order.iter().enumerate() {
+        let mv = moves[index];
         let nodes_before = state.nodes;
         let mut next = board.clone();
-        next.make_move(moves[index]);
-        state.accumulators.make_move(0, board, moves[index]);
-        state.played[0] = Some(Played::new(board, moves[index]));
-        // After the first move, ask only whether this one is better. See
-        // principal variation search at the top of the file.
+        next.make_move(mv);
+        state.accumulators.make_move(0, board, mv);
+        state.played[0] = Some(Played::new(board, mv));
+        // After the first move, ask only whether this one is better, and
+        // if it comes late, start with a less deep search. See principal
+        // variation search and late move reductions at the top of the file.
+        let mut full_depth = i > 0;
         let mut score = -INFINITY;
-        if best.is_some() {
+        if !state.limits.exact
+            && depth >= ROOT_LMR_MIN_DEPTH
+            && i >= LMR_FULL_MOVES
+            && is_quiet(mv)
+            && !in_check
+        {
+            let reduction = late_move_reduction(depth, i, 0) - 1;
+            let reduced = (depth - 1 - reduction).max(1);
+            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, 1, true, state);
+            full_depth = score > alpha && reduction > 0;
+        }
+        if full_depth && !state.stopped {
             score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, 1, true, state);
         }
-        if best.is_none() || (score > alpha && !state.stopped) {
-            score = -alpha_beta(&next, depth - 1, -INFINITY, -alpha, 1, true, state);
+        if i == 0 || (score > alpha && !state.stopped) {
+            score = -alpha_beta(&next, depth - 1, -beta, -alpha, 1, true, state);
         }
         if state.stopped {
             break;
         }
         state.root_nodes[index] += state.nodes - nodes_before;
+        top = top.max(score);
         if score > alpha {
             alpha = score;
             best = Some(RootBest { index, score });
+            if score >= beta {
+                break;
+            }
         }
     }
-    best
+    (best, top)
 }
 
 /// The result when the game is already over: checkmate or stalemate.
