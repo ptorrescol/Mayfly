@@ -144,6 +144,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
+use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
@@ -1019,12 +1020,13 @@ fn alpha_beta(
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
     let before = state.before(ply);
+    let attacked = board.attacked_by(board.side_to_move.flip());
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
         scores[i] = if first == Some(mv) {
             TABLE_MOVE
         } else {
-            order_score(board, mv, killers, state.history, before)
+            order_score(board, mv, killers, state.history, before, attacked)
         };
     }
 
@@ -1053,7 +1055,7 @@ fn alpha_beta(
         let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
         let history = if quiet {
             quiets += 1;
-            state.history.score(board, mv, before)
+            state.history.score(board, mv, before, attacked)
         } else {
             0
         };
@@ -1208,7 +1210,9 @@ fn alpha_beta(
     {
         if is_quiet(mv) {
             remember_killer(&mut state.killers[ply_index], mv);
-            state.history.record(board, mv, &failed, before, depth);
+            state
+                .history
+                .record(board, mv, &failed, before, attacked, depth);
         }
         let good = (!is_quiet(mv)).then_some(mv);
         state
@@ -1453,12 +1457,17 @@ fn quiescence(
     }
 
     let first = known.and_then(|entry| entry.best_move);
+    let attacked = if in_check {
+        board.attacked_by(board.side_to_move.flip())
+    } else {
+        Bitboard::EMPTY
+    };
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
         scores[i] = if first == Some(mv) {
             TABLE_MOVE
         } else if is_quiet(mv) {
-            state.history.score(board, mv, before)
+            state.history.score(board, mv, before, attacked)
         } else {
             TACTICAL_BASE + mvv_lva(board, mv) + state.history.capture_score(board, mv) / 4
         };
@@ -1572,6 +1581,7 @@ fn order_score(
     killers: [Option<Move>; 2],
     history: &History,
     before: Before,
+    attacked: Bitboard,
 ) -> i32 {
     match mv.promoted_to() {
         // Promoting to a rook or bishop is almost never better than
@@ -1596,7 +1606,7 @@ fn order_score(
     } else if killers[1] == Some(mv) {
         KILLER_2
     } else {
-        history.score(board, mv, before)
+        history.score(board, mv, before, attacked)
     }
 }
 
@@ -2049,7 +2059,7 @@ mod tests {
         let mut moves = b.legal_moves();
         let mut scores = [0; MAX_MOVES];
         for (i, &mv) in moves.iter().enumerate() {
-            scores[i] = order_score(&b, mv, [None; 2], &history, [None; 2]);
+            scores[i] = order_score(&b, mv, [None; 2], &history, [None; 2], Bitboard::EMPTY);
         }
         let order: Vec<String> = (0..moves.len())
             .map(|i| pick_best(&mut moves, &mut scores, i).to_string())
@@ -2069,6 +2079,7 @@ mod tests {
                 [None; 2],
                 &history,
                 [None; 2],
+                Bitboard::EMPTY,
             )
         };
         assert!(score("d2a2") > score("d2d3"));

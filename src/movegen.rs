@@ -229,6 +229,34 @@ impl Board {
         moves
     }
 
+    /// All squares that `by` attacks, its own pieces included.
+    pub fn attacked_by(&self, by: Color) -> Bitboard {
+        let occupied = self.occupied();
+        let pawns = self.pieces(by, PieceKind::Pawn);
+        let (left, right) = match by {
+            Color::White => (
+                (pawns & !Bitboard::FILE_A) << 7,
+                (pawns & !Bitboard::FILE_H) << 9,
+            ),
+            Color::Black => (
+                (pawns & !Bitboard::FILE_A) >> 9,
+                (pawns & !Bitboard::FILE_H) >> 7,
+            ),
+        };
+        let mut attacked = left | right | king_attacks(self.king_square(by));
+        for from in self.pieces(by, PieceKind::Knight) {
+            attacked |= knight_attacks(from);
+        }
+        let queens = self.pieces(by, PieceKind::Queen);
+        for from in self.pieces(by, PieceKind::Bishop) | queens {
+            attacked |= bishop_attacks(from, occupied);
+        }
+        for from in self.pieces(by, PieceKind::Rook) | queens {
+            attacked |= rook_attacks(from, occupied);
+        }
+        attacked
+    }
+
     /// The squares among `targets` that our king can step to.
     fn king_steps(&self, king: Square, targets: Bitboard) -> Bitboard {
         let them = self.side_to_move.flip();
@@ -843,5 +871,22 @@ mod tests {
             .collect();
         found.sort();
         assert_eq!(found, ["a1a8", "b7a8q", "b7b8q", "b7c8q"]);
+    }
+
+    #[test]
+    fn attacked_squares() {
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            crate::fen::STARTPOS,
+        ] {
+            let b = board(fen);
+            for by in Color::ALL {
+                let attacked = b.attacked_by(by);
+                for sq in crate::bitboard::Bitboard::FULL {
+                    assert_eq!(attacked.contains(sq), b.is_attacked(sq, by), "{fen} {sq}");
+                }
+            }
+        }
     }
 }
