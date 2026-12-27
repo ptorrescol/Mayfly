@@ -61,6 +61,9 @@
 //! is tried first. The table is kept between moves, so most of what was
 //! found while thinking about the last move is still there.
 //!
+//! Even a result that isn't deep enough to be the answer is a better guess
+//! than the evaluation at first sight, and is used in its place below.
+//!
 //! Null-move pruning: having the move is nearly always an advantage. So
 //! if a side could pass and still be better off than the opponent will
 //! allow, some real move will do at least as well, and the position can
@@ -919,15 +922,26 @@ fn alpha_beta(
         return score;
     }
 
-    // In check the evaluation says little, so there it isn't used.
+    // In check the evaluation says little, so there it isn't used. A score
+    // in the table comes from a search, even if not one deep enough to be
+    // the answer. So it is the better guess, unless it is only a limit on
+    // the wrong side: "at least 50" doesn't say anything against 80.
     let eval = if in_check {
         -INFINITY
     } else {
         *known_eval.get_or_insert_with(|| state.evaluate(board, ply))
     };
+    let likely = match known {
+        Some(entry) if !in_check && !is_mate(entry.score) => entry.refine(eval),
+        _ => eval,
+    };
 
     state.evals[ply as usize] = (!in_check).then_some(eval);
-    let improving = !in_check && state.improving(ply, eval);
+    let estimate = Estimate {
+        at_first: eval,
+        likely,
+        improving: !in_check && state.improving(ply, eval),
+    };
 
     if !exact
         && whole
@@ -935,7 +949,7 @@ fn alpha_beta(
         && !in_check
         && !is_mate(beta)
         && board.has_pieces(board.side_to_move)
-        && let Some(score) = settle_early(board, depth, beta, ply, eval, improving, state)
+        && let Some(score) = settle_early(board, depth, beta, ply, estimate, state)
     {
         return score;
     }
@@ -1119,13 +1133,18 @@ fn settle_early(
     depth: i32,
     beta: i32,
     ply: i32,
-    eval: i32,
-    improving: bool,
+    estimate: Estimate,
     state: &mut SearchState,
 ) -> Option<i32> {
+    let Estimate {
+        at_first,
+        likely,
+        improving,
+    } = estimate;
+
     // Razoring.
-    if depth <= RAZORING_MAX_DEPTH && eval + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
-        let score = quiescence(board, beta - 1, beta, ply, Some(eval), state);
+    if depth <= RAZORING_MAX_DEPTH && likely + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
+        let score = quiescence(board, beta - 1, beta, ply, Some(at_first), state);
         if state.stopped || score < beta {
             return Some(score);
         }
@@ -1133,18 +1152,19 @@ fn settle_early(
 
     // Reverse futility.
     if depth <= REVERSE_FUTILITY_MAX_DEPTH
-        && eval - REVERSE_FUTILITY_MARGIN * (depth - improving as i32) >= beta
-        && !is_mate(eval)
+        && likely - REVERSE_FUTILITY_MARGIN * (depth - improving as i32) >= beta
+        && !is_mate(likely)
     {
         // The evaluation is only a guess, so don't promise all of it.
-        return Some((eval + beta) / 2);
+        return Some((likely + beta) / 2);
     }
 
     // Null move. Two passes in a row would only lead back to the same
     // position, searched less deeply. When the fifty-move rule is close a
     // pass would hide it, since it resets the clock.
     if depth >= NULL_MOVE_MIN_DEPTH
-        && eval >= beta
+        && at_first >= beta
+        && likely >= beta
         && state.played[ply as usize - 1].is_some()
         && board.halfmove_clock < TT_MAX_CLOCK
     {
@@ -1152,7 +1172,7 @@ fn settle_early(
         next.pass();
         state.accumulators.pass(ply);
         state.played[ply as usize] = None;
-        let lead = ((eval - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
+        let lead = ((likely - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
         let reduced = depth - NULL_MOVE_BASE - depth / NULL_MOVE_DEPTH_DIVISOR - lead;
         let score = -alpha_beta(&next, reduced, -beta, -beta + 1, ply + 1, state);
         if state.stopped {
@@ -1166,6 +1186,17 @@ fn settle_early(
     }
 
     None
+}
+
+/// What there is to know about a position before searching its moves.
+#[derive(Clone, Copy)]
+struct Estimate {
+    /// The evaluation at first sight.
+    at_first: i32,
+    /// The same, or the table's score if that is closer to the truth.
+    likely: i32,
+    /// See the top of the file.
+    improving: bool,
 }
 
 /// What a score says that a search with this window came up with.

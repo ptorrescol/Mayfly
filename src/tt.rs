@@ -83,6 +83,17 @@ impl Entry {
         };
         (settled && self.depth >= depth).then_some(self.score)
     }
+
+    /// A better guess than `eval` at what the position is worth: the score,
+    /// unless it is a limit that `eval` already respects.
+    pub fn refine(&self, eval: i32) -> i32 {
+        match self.bound {
+            Bound::Exact => self.score,
+            Bound::Lower => eval.max(self.score),
+            Bound::Upper => eval.min(self.score),
+            Bound::Empty => eval,
+        }
+    }
 }
 
 pub struct TranspositionTable {
@@ -326,5 +337,14 @@ mod tests {
         // A limit inside the window doesn't say which side of it.
         assert_eq!(entry(50, 4, Bound::Lower).cutoff(4, 0, 100), None);
         assert_eq!(entry(50, 4, Bound::Upper).cutoff(4, 0, 100), None);
+    }
+
+    #[test]
+    fn refines_the_evaluation() {
+        assert_eq!(entry(50, 1, Bound::Exact).refine(80), 50);
+        assert_eq!(entry(50, 1, Bound::Lower).refine(80), 80);
+        assert_eq!(entry(50, 1, Bound::Lower).refine(20), 50);
+        assert_eq!(entry(50, 1, Bound::Upper).refine(80), 50);
+        assert_eq!(entry(50, 1, Bound::Upper).refine(20), 20);
     }
 }
