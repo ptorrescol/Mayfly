@@ -128,8 +128,10 @@
 //! works. A lot depends on such a move, so it is searched one ply deeper.
 //! To find out, the search looks at the position a second time without the
 //! table's best move, about half as deep, and checks whether anything else
-//! comes close. If instead some other move also reaches beta, the position
-//! has two good moves and is skipped.
+//! comes close. If nothing comes anywhere near, two plies are added. If
+//! instead some other move also reaches beta, the position has two good
+//! moves and is skipped. In between, the move is searched a little less
+//! deeply, because it isn't the only one.
 //!
 //! Pondering: while the opponent thinks, search the position after the
 //! reply we expect. The clock doesn't count until they really play it
@@ -281,6 +283,9 @@ const SINGULAR_MAX_AGE: i32 = 3;
 
 /// How much worse all the other moves have to be, for every ply still to go.
 const SINGULAR_MARGIN: i32 = 1;
+
+/// If they are even this much worse than that, two plies are added.
+const SINGULAR_ALONE: i32 = 25;
 
 /// From this depth on the search starts with a narrow window around the
 /// last score.
@@ -1104,11 +1109,14 @@ fn alpha_beta(
                 return 0;
             }
             if others < target {
-                move_depth += 1;
+                let alone = !main_line && others < target - SINGULAR_ALONE;
+                move_depth += 1 + alone as i32;
             } else if others >= beta && !main_line {
                 return others;
             } else if entry.score >= beta {
                 // Not the only good move, but probably good enough.
+                move_depth -= 2;
+            } else if likely_cut {
                 move_depth -= 1;
             }
         }
