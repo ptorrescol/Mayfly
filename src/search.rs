@@ -261,6 +261,7 @@ const LMR_NOT_IMPROVING: i32 = 512;
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
 const LMR_HISTORY: i32 = 10_000;
+const LMR_CAPTURE_HISTORY: i32 = 8_192;
 
 /// When a reduced search beats alpha, the full one goes a ply deeper than
 /// planned if the score is this much above the best so far, and a ply less
@@ -1014,9 +1015,10 @@ fn alpha_beta(
     // move is looked at.
     let may_skip = !exact && board.has_pieces(board.side_to_move);
     let mut quiets = 0;
-    // The quiet moves searched so far, to mark them down if a later one is
+    // The moves searched so far, to mark them down if a later one is
     // the one that works.
     let mut failed = MoveList::new();
+    let mut failed_captures = MoveList::new();
 
     let check_squares = board.check_squares();
     let old_alpha = alpha;
@@ -1129,6 +1131,9 @@ fn alpha_beta(
                 if scores[i] >= KILLER_2 {
                     reduction -= PLY;
                 }
+            } else {
+                let history = state.history.capture_score(board, mv);
+                reduction -= history * PLY / LMR_CAPTURE_HISTORY;
             }
             let reduced = (move_depth - reduction / PLY).clamp(1, move_depth.max(1));
             score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
@@ -1167,6 +1172,8 @@ fn alpha_beta(
         }
         if quiet {
             failed.push(mv);
+        } else {
+            failed_captures.push(mv);
         }
     }
     if count == 0 {
@@ -1174,14 +1181,19 @@ fn alpha_beta(
         return alpha;
     }
 
-    // A quiet move that was too good is worth remembering: it will probably
-    // be good in other positions too.
+    // A move that was too good is worth remembering: it will probably be
+    // good in other positions too.
     if best >= beta
         && let Some(mv) = best_move
-        && is_quiet(mv)
     {
-        remember_killer(&mut state.killers[ply_index], mv);
-        state.history.record(board, mv, &failed, before, depth);
+        if is_quiet(mv) {
+            remember_killer(&mut state.killers[ply_index], mv);
+            state.history.record(board, mv, &failed, before, depth);
+        }
+        let good = (!is_quiet(mv)).then_some(mv);
+        state
+            .history
+            .record_captures(board, good, &failed_captures, depth);
     }
     if whole {
         let bound = bound(best, old_alpha, beta);
@@ -1428,7 +1440,7 @@ fn quiescence(
         } else if is_quiet(mv) {
             state.history.score(board, mv, before)
         } else {
-            TACTICAL_BASE + mvv_lva(board, mv)
+            TACTICAL_BASE + mvv_lva(board, mv) + state.history.capture_score(board, mv) / 4
         };
     }
 
@@ -1549,12 +1561,15 @@ fn order_score(
         None => {}
     }
     if mv.is_capture() {
-        let base = if loses_material(board, mv) {
-            LOSING_CAPTURE
+        // What has worked before may lose a little more, and what hasn't
+        // has to win something.
+        let history = history.capture_score(board, mv);
+        let gain = victim_value(board, mv) * 16;
+        return if gains(board, mv, -history / 100) {
+            TACTICAL_BASE + gain + history
         } else {
-            TACTICAL_BASE
+            LOSING_CAPTURE + gain + history / 4
         };
-        return base + mvv_lva(board, mv);
     }
     if killers[0] == Some(mv) {
         KILLER_1

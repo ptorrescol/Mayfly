@@ -1,5 +1,5 @@
-//! What the search remembers about quiet moves: which ones turned out well,
-//! and which ones didn't.
+//! What the search remembers about moves: which ones turned out well, and
+//! which ones didn't.
 //!
 //! A capture can be judged by what it wins, but a quiet move doesn't show
 //! on its own whether it's any good. So the search keeps count. When a
@@ -18,6 +18,10 @@
 //! The search uses it twice: to try the promising moves first, and to
 //! decide how closely to look at the later ones.
 //!
+//! Captures get a simpler score of their own, by which piece takes what kind
+//! of piece on which square. What a capture wins still counts most, but
+//! between similar ones it shows which usually works.
+//!
 //! It is all kept from one move of the game to the next, because a good
 //! reply is usually still good two plies later. In very fast games there
 //! would hardly be time to learn it again.
@@ -28,10 +32,12 @@ use crate::moves::Move;
 /// Scores stay between minus this and this.
 const LIMIT: i32 = 16_384;
 
-/// How much one cutoff counts: this, times the depth squared, up to the
-/// maximum. Deeper cutoffs save more work, so they count for more.
-const BONUS: i32 = 32;
-const BONUS_MAX: i32 = 2_400;
+/// How much one cutoff counts: this for every ply of depth, less the
+/// offset, up to the maximum. Deeper cutoffs save more work, so they count
+/// for more.
+const BONUS: i32 = 170;
+const BONUS_OFFSET: i32 = 50;
+const BONUS_MAX: i32 = 1_700;
 
 /// Kinds of piece (of both colors) times squares.
 const PLAYED: usize = 12 * 64;
@@ -68,6 +74,8 @@ pub struct History {
     alone: Box<[[[i16; 64]; 64]; 2]>,
     /// By the earlier move, then the move itself.
     after: Vec<[i16; PLAYED]>,
+    /// By the capture, then the kind of piece taken.
+    captures: Vec<[i16; 6]>,
 }
 
 impl Default for History {
@@ -81,6 +89,7 @@ impl History {
         History {
             alone: Box::new([[[0; 64]; 64]; 2]),
             after: vec![[0; PLAYED]; PLAYED],
+            captures: vec![[0; 6]; PLAYED],
         }
     }
 
@@ -104,7 +113,7 @@ impl History {
     /// The quiet move `mv` caused a cutoff with `depth` plies left to
     /// search, after the quiet moves in `failed` hadn't.
     pub fn record(&mut self, board: &Board, mv: Move, failed: &[Move], before: Before, depth: i32) {
-        let bonus = (BONUS * depth * depth).min(BONUS_MAX);
+        let bonus = bonus(depth);
         self.add(board, mv, before, bonus);
         for &mv in failed {
             self.add(board, mv, before, -bonus);
@@ -122,6 +131,41 @@ impl History {
             adjust(&mut self.after[earlier.index()][played], bonus);
         }
     }
+
+    /// How well a capture like `mv` has done so far. Promotions without a
+    /// capture count as taking a pawn.
+    pub fn capture_score(&self, board: &Board, mv: Move) -> i32 {
+        self.captures[Played::new(board, mv).index()][victim(board, mv)] as i32
+    }
+
+    /// The captures in `failed` didn't cause a cutoff, but `good` did, if
+    /// that was a capture too.
+    pub fn record_captures(
+        &mut self,
+        board: &Board,
+        good: Option<Move>,
+        failed: &[Move],
+        depth: i32,
+    ) {
+        let bonus = bonus(depth);
+        let moves = failed.iter().map(|&mv| (mv, -bonus));
+        for (mv, bonus) in moves.chain(good.map(|mv| (mv, bonus))) {
+            let played = Played::new(board, mv).index();
+            adjust(&mut self.captures[played][victim(board, mv)], bonus);
+        }
+    }
+}
+
+/// How much a cutoff counts with `depth` plies left to search.
+fn bonus(depth: i32) -> i32 {
+    (BONUS * depth - BONUS_OFFSET).min(BONUS_MAX)
+}
+
+/// The kind of piece that `mv` takes, as an index.
+fn victim(board: &Board, mv: Move) -> usize {
+    board
+        .piece_on(mv.to())
+        .map_or(0, |piece| piece.kind.index())
 }
 
 /// Adds `bonus`, but less of it the closer the score already is to the
@@ -169,6 +213,17 @@ mod tests {
         // The same move counts separately as a reply and as a follow-up.
         let follow_up = history.score(&board, reply, [None, Some(d4)]);
         assert_eq!(follow_up, after_d4);
+    }
+
+    #[test]
+    fn captures_have_their_own_scores() {
+        let board = Board::from_fen("4k3/8/8/2n1q3/3P4/8/8/6K1 w - - 0 1").unwrap();
+        let (good, bad) = (quiet(&board, "d4c5"), quiet(&board, "d4e5"));
+        let mut history = History::new();
+        history.record_captures(&board, Some(good), &[bad], 4);
+        assert!(history.capture_score(&board, good) > 0);
+        assert!(history.capture_score(&board, bad) < 0);
+        assert_eq!(history.score(&board, good, [None; 2]), 0);
     }
 
     #[test]
