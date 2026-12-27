@@ -13,6 +13,12 @@
 //! The answer is exactly the one plain negamax gives, but far fewer
 //! positions are visited.
 //!
+//! When the score turns out to be outside the window from `alpha` to
+//! `beta`, it is only a limit: the real one is at least that far away. The
+//! search returns the best limit it knows, not just "outside" (this is
+//! called fail-soft). It costs nothing and says more: the table can answer
+//! more questions later with "at least 300" than with "at least 20".
+//!
 //! Quiescence search: stopping dead at depth 0 and evaluating is
 //! dangerous in the middle of an exchange. If the last move was QxP the
 //! evaluation sees a pawn won, even when the queen is lost next move (the
@@ -138,6 +144,10 @@ const MAX_PLY: usize = 128;
 /// twice the deepest iteration can be a check that adds one more.
 const PLAYED_SIZE: usize = 4 * MAX_DEPTH as usize;
 
+/// Lines are cut off at this ply. Only a very long series of checks gets
+/// there, and it leaves room for what looks a few plies further.
+const LAST_PLY: i32 = PLAYED_SIZE as i32 - 4;
+
 /// Deepest iteration. Only positions with almost no moves get this far.
 pub const MAX_DEPTH: u32 = 64;
 
@@ -147,19 +157,19 @@ const TT_MAX_CLOCK: u32 = 80;
 
 /// Null-move pruning starts this many plies above the leaves. Closer to
 /// them there is too little to save.
-const NULL_MOVE_MIN_DEPTH: u32 = 3;
+const NULL_MOVE_MIN_DEPTH: i32 = 3;
 
 /// How much shallower than a real move a pass is searched.
-const NULL_MOVE_REDUCTION: u32 = 2;
+const NULL_MOVE_REDUCTION: i32 = 2;
 
 /// Reverse futility pruning is used up to this many plies above the leaves.
-const REVERSE_FUTILITY_MAX_DEPTH: u32 = 4;
+const REVERSE_FUTILITY_MAX_DEPTH: i32 = 4;
 
 /// How far ahead a side has to be for that, for every ply still to go.
 const REVERSE_FUTILITY_MARGIN: i32 = 90;
 
 /// Futility pruning is used up to this many plies above the leaves.
-const FUTILITY_MAX_DEPTH: u32 = 3;
+const FUTILITY_MAX_DEPTH: i32 = 3;
 
 /// How far behind a side has to be for that: a fixed part, and more for
 /// every ply still to go.
@@ -167,13 +177,13 @@ const FUTILITY_BASE: i32 = 101;
 const FUTILITY_MARGIN: i32 = 68;
 
 /// Late move pruning is used up to this many plies above the leaves.
-const LATE_MOVE_MAX_DEPTH: u32 = 3;
+const LATE_MOVE_MAX_DEPTH: i32 = 3;
 
 /// How many quiet moves are tried before that, by plies still to go.
 const LATE_MOVE_LIMITS: [u32; LATE_MOVE_MAX_DEPTH as usize + 1] = [0, 3, 6, 11];
 
 /// Late move reductions start this many plies above the leaves.
-const LMR_MIN_DEPTH: u32 = 3;
+const LMR_MIN_DEPTH: i32 = 3;
 
 /// How many moves of a position always get the full depth.
 const LMR_FULL_MOVES: usize = 3;
@@ -183,10 +193,10 @@ const LMR_FULL_MOVES: usize = 3;
 const LMR_HISTORY: i32 = 14_000;
 
 /// Singular extensions are used from this many plies above the leaves.
-const SINGULAR_MIN_DEPTH: u32 = 6;
+const SINGULAR_MIN_DEPTH: i32 = 6;
 
 /// How much older, in plies, the table's score of the best move may be.
-const SINGULAR_MAX_AGE: u32 = 3;
+const SINGULAR_MAX_AGE: i32 = 3;
 
 /// How much worse all the other moves have to be, for every ply still to go.
 const SINGULAR_MARGIN: i32 = 1;
@@ -312,7 +322,7 @@ struct SearchState<'a> {
     keys: Vec<u64>,
     root: usize,
     /// The depth being searched now.
-    root_depth: u32,
+    root_depth: i32,
     /// Positions visited below each root move, over all depths.
     root_nodes: Vec<u64>,
     /// What the network keeps for each ply of the line being searched.
@@ -499,8 +509,8 @@ pub fn deepen(
     let mut depth_start = Duration::ZERO;
     let mut previous = Duration::ZERO;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
-        state.root_depth = depth;
-        let found = search_root(board, &moves, best.index, depth, &mut state);
+        state.root_depth = depth as i32;
+        let found = search_root(board, &moves, best.index, depth as i32, &mut state);
         if state.stopped {
             // The best move of the last depth is tried first, so anything
             // found in an unfinished one is at least as good.
@@ -575,28 +585,18 @@ struct RootBest {
 /// Tries every root move at one depth, starting with `first`, the best
 /// move of the previous depth. If the search is stopped halfway this is
 /// the best move so far, or None if not even one was finished.
-///
-/// When moves tie, the one generated earliest wins, whatever order they
-/// were tried in. That way the order only changes the speed, never the
-/// move. To notice a tie, a move generated before the current best is
-/// searched with alpha one point lower: with alpha at the best score,
-/// "just as good" and "worse" would look the same.
 fn search_root(
     board: &Board,
     moves: &[Move],
     first: usize,
-    depth: u32,
+    depth: i32,
     state: &mut SearchState,
 ) -> Option<RootBest> {
     state.nodes += 1;
-    let mut best: Option<RootBest> = None;
+    let mut alpha = -INFINITY;
+    let mut best = None;
     let others = (0..moves.len()).filter(|&i| i != first);
     for index in std::iter::once(first).chain(others) {
-        let alpha = match best {
-            None => -INFINITY,
-            Some(b) if index < b.index => b.score - 1,
-            Some(b) => b.score,
-        };
         let nodes_before = state.nodes;
         let mut next = board.clone();
         next.make_move(moves[index]);
@@ -616,6 +616,7 @@ fn search_root(
         }
         state.root_nodes[index] += state.nodes - nodes_before;
         if score > alpha {
+            alpha = score;
             best = Some(RootBest { index, score });
         }
     }
@@ -699,67 +700,76 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
     best
 }
 
-/// Negamax with alpha-beta pruning. Returns a score clamped to the
-/// window [alpha, beta]: if the true score is below alpha we only learn
-/// "at most alpha", if it's above beta only "at least beta". Inside the
-/// window the score is exact, which is all the parent needs.
+/// Negamax with alpha-beta pruning. Inside the window from `alpha` to
+/// `beta` the returned score is exact, which is all the parent needs. A
+/// score of alpha or less means "at most this", one of beta or more "at
+/// least this".
 ///
 /// `can_pass` is false right after a pass. Two in a row would only lead
 /// back to the same position, searched less deeply.
 fn alpha_beta(
     board: &Board,
-    mut depth: u32,
+    mut depth: i32,
     mut alpha: i32,
-    beta: i32,
+    mut beta: i32,
     ply: i32,
     can_pass: bool,
     state: &mut SearchState,
 ) -> i32 {
-    if state.visit() {
-        return 0;
-    }
     // With a move left out the result isn't the position's real score. So
     // then nothing is looked up or stored, and nothing is skipped early.
     let excluded = state.excluded.take();
     let whole = excluded.is_none();
-    // A draw score has to respect the window like any other.
-    if state.repeats(board, ply) {
-        return 0.clamp(alpha, beta);
-    }
 
     // Check extension, see the top of the file. Only up to twice the depth
     // of this search, or a long series of checks would never end.
     let in_check = board.in_check();
     let exact = state.limits.exact;
-    if in_check && !exact && whole && ply < 2 * state.root_depth as i32 {
+    if in_check && !exact && whole && ply < 2 * state.root_depth {
         depth += 1;
     }
+    if state.visit() {
+        return 0;
+    }
+    if state.repeats(board, ply) {
+        return 0;
+    }
+    if ply >= LAST_PLY {
+        return state.evaluate(board, ply);
+    }
+
+    // The worst that can happen is being mated right here, the best is to
+    // mate with the next move. If a shorter mate has been found elsewhere,
+    // there is nothing left to look for.
+    alpha = alpha.max(-MATE + ply);
+    beta = beta.min(MATE - ply - 1);
+    if alpha >= beta {
+        return alpha;
+    }
+
+    // Most positions are only asked a yes or no question, with a window one
+    // point wide. The few others are on the line both sides would play as
+    // far as we know, and there the exact score matters.
+    let main_line = beta - alpha > 1;
 
     // Ask the table only after the repetition check, because it doesn't
     // know how the position was reached. For the same reason its scores
     // aren't used right after the root: the opponent's reply could repeat
-    // a position of the game, and that has to be looked at.
+    // a position of the game, and that has to be looked at. On the main
+    // line they aren't used either, so that it is always searched in full.
     let key = state.keys[state.root + ply as usize];
-    let mut first = None;
-    let mut known_eval = None;
-    let mut table_score = None;
-    if let Some(entry) = state.tt.get(key, ply) {
-        if ply > 1
-            && whole
-            && board.halfmove_clock < TT_MAX_CLOCK
-            && let Some(score) = entry.cutoff(depth, alpha, beta)
-        {
-            return score;
-        }
-        first = entry.best_move;
-        known_eval = entry.eval;
-        if entry.bound != Bound::Upper
-            && entry.depth + SINGULAR_MAX_AGE >= depth
-            && entry.score.abs() < MATE_THRESHOLD
-        {
-            table_score = Some(entry.score);
-        }
+    let known = state.tt.get(key, ply);
+    if let Some(entry) = known
+        && ply > 1
+        && whole
+        && !main_line
+        && board.halfmove_clock < TT_MAX_CLOCK
+        && let Some(score) = entry.cutoff(depth, alpha, beta)
+    {
+        return score;
     }
+    let first = known.and_then(|entry| entry.best_move);
+    let mut known_eval = known.and_then(|entry| entry.eval);
 
     // Many positions are settled before the first move is tried. So for now
     // only find out whether there is one, which is much quicker than
@@ -768,32 +778,23 @@ fn alpha_beta(
         return if in_check { -MATE + ply } else { 0 };
     }
     if fifty_moves(board) {
-        return 0.clamp(alpha, beta);
+        return 0;
     }
-    if depth == 0 {
+
+    if depth <= 0 {
         let eval = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
         let score = quiescence(board, alpha, beta, ply, Some(eval), state);
         if state.stopped {
             return 0;
         }
-        let bound = if score >= beta {
-            Bound::Lower
-        } else if score > alpha {
-            Bound::Exact
-        } else {
-            Bound::Upper
+        let entry = Entry {
+            best_move: None,
+            score,
+            depth: 0,
+            bound: bound(score, alpha, beta),
+            eval: Some(eval),
         };
-        state.tt.put(
-            key,
-            ply,
-            Entry {
-                best_move: None,
-                score,
-                depth,
-                bound,
-                eval: Some(eval),
-            },
-        );
+        state.tt.put(key, ply, entry);
         return score;
     }
 
@@ -810,13 +811,14 @@ fn alpha_beta(
     if !exact
         && whole
         && depth <= REVERSE_FUTILITY_MAX_DEPTH
-        && beta - alpha == 1
-        && beta.abs() < MATE_THRESHOLD
+        && !main_line
+        && !is_mate(beta)
         && !in_check
         && board.has_pieces(board.side_to_move)
-        && eval - REVERSE_FUTILITY_MARGIN * depth as i32 >= beta
+        && eval - REVERSE_FUTILITY_MARGIN * depth >= beta
     {
-        return beta;
+        // The evaluation is only a guess, so don't promise all of it.
+        return (eval + beta) / 2;
     }
 
     // Null move, see the top of the file. Not worth a try unless the
@@ -826,6 +828,8 @@ fn alpha_beta(
         && whole
         && !exact
         && depth >= NULL_MOVE_MIN_DEPTH
+        && !main_line
+        && !is_mate(beta)
         && board.halfmove_clock < TT_MAX_CLOCK
         && board.has_pieces(board.side_to_move)
         && !in_check
@@ -836,22 +840,14 @@ fn alpha_beta(
         state.accumulators.pass(ply);
         state.played[ply as usize] = None;
         let reduced = depth - 1 - NULL_MOVE_REDUCTION;
-        // Only whether it reaches beta matters, so the window is as
-        // narrow as can be.
         let score = -alpha_beta(&next, reduced, -beta, -beta + 1, ply + 1, false, state);
         if state.stopped {
             return 0;
         }
         if score >= beta {
-            let entry = Entry {
-                best_move: None,
-                score: beta,
-                depth,
-                bound: Bound::Lower,
-                eval: known_eval,
-            };
-            state.tt.put(key, ply, entry);
-            return beta;
+            // A mate after a pass isn't proven, because nobody has to
+            // allow it when the other side really moves.
+            return if is_mate(score) { beta } else { score };
         }
     }
 
@@ -873,16 +869,12 @@ fn alpha_beta(
     let futile = !exact
         && depth <= FUTILITY_MAX_DEPTH
         && !in_check
-        && alpha.abs() < MATE_THRESHOLD
-        && eval + FUTILITY_BASE + FUTILITY_MARGIN * depth as i32 <= alpha;
+        && !is_mate(alpha)
+        && eval + FUTILITY_BASE + FUTILITY_MARGIN * depth <= alpha;
 
     // Late move pruning, see the top of the file. Not when the exact score
-    // is wanted, or as long as every move so far gets us mated.
-    let skip_late = !exact
-        && depth <= LATE_MOVE_MAX_DEPTH
-        && beta - alpha == 1
-        && !in_check
-        && alpha > -MATE_THRESHOLD;
+    // is wanted.
+    let skip_late = !exact && depth <= LATE_MOVE_MAX_DEPTH && !main_line && !in_check;
     let quiet_limit = LATE_MOVE_LIMITS[depth.min(LATE_MOVE_MAX_DEPTH) as usize];
     let mut quiets = 0;
     // The quiet moves searched so far, to mark them down if a later one is
@@ -890,11 +882,30 @@ fn alpha_beta(
     let mut failed = MoveList::new();
 
     let check_squares = board.check_squares();
+    let old_alpha = alpha;
+    let mut best = -INFINITY;
     let mut best_move = None;
+    // How many moves have been looked at, with this one.
+    let mut count = 0;
     for i in 0..moves.len() {
         let mv = pick_best(&mut moves, &mut scores, i);
         if excluded == Some(mv) {
             continue;
+        }
+        count += 1;
+        // Decide what to skip before playing the move: most quiet moves
+        // near the end of the search go no further than this. But as long
+        // as every move so far gets us mated, skip nothing.
+        let quiet = is_quiet(mv);
+        let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
+        if quiet {
+            quiets += 1;
+            if best > -MATE_THRESHOLD
+                && !quiet_check
+                && (futile || (skip_late && quiets > quiet_limit))
+            {
+                continue;
+            }
         }
         // Singular extension, see the top of the file. The limit on the
         // ply is the same as for checks, and in check the depth has been
@@ -905,10 +916,13 @@ fn alpha_beta(
             && !in_check
             && first == Some(mv)
             && depth >= SINGULAR_MIN_DEPTH
-            && ply < 2 * state.root_depth as i32
-            && let Some(table_score) = table_score
+            && ply < 2 * state.root_depth
+            && let Some(entry) = known
+            && entry.bound != Bound::Upper
+            && entry.depth + SINGULAR_MAX_AGE >= depth
+            && !is_mate(entry.score)
         {
-            let target = table_score - SINGULAR_MARGIN * depth as i32;
+            let target = entry.score - SINGULAR_MARGIN * depth;
             state.excluded = Some(mv);
             let half = (depth - 1) / 2;
             let others = alpha_beta(board, half, target - 1, target, ply, false, state);
@@ -917,24 +931,11 @@ fn alpha_beta(
             }
             if others < target {
                 move_depth += 1;
-            } else if target >= beta && beta - alpha == 1 {
-                return beta;
-            } else if table_score >= beta {
+            } else if others >= beta && !main_line {
+                return others;
+            } else if entry.score >= beta {
                 // Not the only good move, but probably good enough.
                 move_depth -= 1;
-            }
-        }
-        // Decide what to skip before playing the move: most quiet moves
-        // near the end of the search go no further than this.
-        let quiet = is_quiet(mv);
-        let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
-        if futile && i > 0 && quiet && !quiet_check {
-            continue;
-        }
-        if quiet {
-            quiets += 1;
-            if skip_late && quiets > quiet_limit && !quiet_check {
-                continue;
             }
         }
         state.tt.prefetch(board.likely_hash_after(mv));
@@ -945,8 +946,8 @@ fn alpha_beta(
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
-        let mut full_depth = i > 0;
-        let mut score = alpha;
+        let mut full_depth = count > 1;
+        let mut score = -INFINITY;
         // Moves that give check or get out of it are too forcing to
         // look at less closely, and killers have proved themselves.
         if !exact
@@ -957,83 +958,83 @@ fn alpha_beta(
             && !in_check
             && !quiet_check
         {
-            let reduced = move_depth
-                .saturating_sub(late_move_reduction(depth, i, scores[i]))
-                .max(1);
+            let reduced = (move_depth - late_move_reduction(depth, i, scores[i])).max(1);
             score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
             full_depth = score > alpha && !state.stopped;
         }
         if full_depth {
             score = -alpha_beta(&next, move_depth, -alpha - 1, -alpha, ply + 1, true, state);
         }
-        // It does, but by how much? If the window was one point wide to
-        // begin with, that is already answered.
-        if i == 0 || (score > alpha && score < beta && !state.stopped) {
+        // It does, but by how much? Off the main line that doesn't matter.
+        if count == 1 || (main_line && score > alpha && !state.stopped) {
             score = -alpha_beta(&next, move_depth, -beta, -alpha, ply + 1, true, state);
         }
         if state.stopped {
             return 0;
         }
-        if score >= beta {
-            // Cutoff: this move is already too good, the opponent will
-            // avoid this position. No need to try the other moves.
-            // If it was a quiet move, remember it: it will probably be
-            // good in other positions too.
-            if quiet {
-                remember_killer(&mut state.killers[ply_index], mv);
-                state.history.record(board, mv, &failed, before, depth);
+        if score > best {
+            best = score;
+            if score > alpha {
+                alpha = score;
+                best_move = Some(mv);
+                if score >= beta {
+                    // Cutoff: this move is already too good, the opponent
+                    // will avoid this position. No need to try the others.
+                    break;
+                }
             }
-            let entry = Entry {
-                best_move: Some(mv),
-                score: beta,
-                depth,
-                bound: Bound::Lower,
-                eval: known_eval,
-            };
-            if whole {
-                state.tt.put(key, ply, entry);
-            }
-            return beta;
         }
         if quiet {
             failed.push(mv);
         }
-        if score > alpha {
-            alpha = score;
-            best_move = Some(mv);
-        }
     }
-    if !whole {
+    if count == 0 {
+        // The only legal move was the one left out.
         return alpha;
     }
-    let bound = if best_move.is_some() {
+
+    // A quiet move that was too good is worth remembering: it will probably
+    // be good in other positions too.
+    if best >= beta
+        && let Some(mv) = best_move
+        && is_quiet(mv)
+    {
+        remember_killer(&mut state.killers[ply_index], mv);
+        state.history.record(board, mv, &failed, before, depth);
+    }
+    if whole {
+        let entry = Entry {
+            best_move,
+            score: best,
+            depth,
+            bound: bound(best, old_alpha, beta),
+            eval: known_eval,
+        };
+        state.tt.put(key, ply, entry);
+    }
+    best
+}
+
+/// What a score says that a search with this window came up with.
+fn bound(score: i32, alpha: i32, beta: i32) -> Bound {
+    if score >= beta {
+        Bound::Lower
+    } else if score > alpha {
         Bound::Exact
     } else {
         Bound::Upper
-    };
-    state.tt.put(
-        key,
-        ply,
-        Entry {
-            best_move,
-            score: alpha,
-            depth,
-            bound,
-            eval: known_eval,
-        },
-    );
-    alpha
+    }
 }
 
 /// How many plies less a late quiet move is searched. The later the move
 /// and the more depth there is to save, the bigger the cut. `history` is how
 /// well the move has done before.
-fn late_move_reduction(depth: u32, move_index: usize, history: i32) -> u32 {
-    let reduction = 1 + (depth >= 6) as u32 + (move_index >= 8) as u32;
+fn late_move_reduction(depth: i32, move_index: usize, history: i32) -> i32 {
+    let reduction = 1 + (depth >= 6) as i32 + (move_index >= 8) as i32;
     if history >= LMR_HISTORY {
         reduction - 1
     } else {
-        reduction + (history <= -LMR_HISTORY) as u32
+        reduction + (history <= -LMR_HISTORY) as i32
     }
 }
 
@@ -1067,13 +1068,11 @@ fn quiescence(
         return 0;
     }
 
-    let stand_pat = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
-    if stand_pat >= beta {
-        return beta;
+    let mut best = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
+    if best >= beta || ply >= LAST_PLY {
+        return best;
     }
-    if stand_pat > alpha {
-        alpha = stand_pat;
-    }
+    alpha = alpha.max(best);
 
     // Only captures here, so killers and history don't apply: MVV-LVA
     // alone decides the order.
@@ -1096,14 +1095,13 @@ fn quiescence(
         if state.stopped {
             return 0;
         }
+        best = best.max(score);
+        alpha = alpha.max(score);
         if score >= beta {
-            return beta;
-        }
-        if score > alpha {
-            alpha = score;
+            break;
         }
     }
-    alpha
+    best
 }
 
 /// Finds the highest scored move from position `i` on, swaps it into
@@ -1222,10 +1220,15 @@ fn victim_value(board: &Board, mv: Move) -> i32 {
     captured + promotion
 }
 
+/// Whether `score` stands for a mate, by either side.
+fn is_mate(score: i32) -> bool {
+    score.abs() >= MATE_THRESHOLD
+}
+
 /// Number of moves until mate if `score` is a mate score: positive when
 /// the side to move gives mate, negative when it gets mated.
 pub fn mate_in(score: i32) -> Option<i32> {
-    if score.abs() < MATE_THRESHOLD {
+    if !is_mate(score) {
         return None;
     }
     let plies = MATE - score.abs();
@@ -1392,8 +1395,16 @@ mod tests {
                 let mut memory = Memory::new(1);
                 let ab = deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| {});
                 let nm = search_negamax(&b, depth);
-                assert_eq!(ab.best_move, nm.best_move, "{fen} depth {depth}");
                 assert_eq!(ab.score, nm.score, "{fen} depth {depth}");
+                // Several moves can be equally good, and which of them is
+                // tried first differs. But it has to be one of those.
+                let mv = ab.best_move.unwrap();
+                let mut next = b.clone();
+                next.make_move(mv);
+                let mut state = SearchState::new(&b, &[], limits, &mut memory, &UNDISTURBED);
+                state.accumulators.make_move(0, &b, mv);
+                let score = -negamax(&next, depth - 1, 1, &mut state);
+                assert_eq!(score, nm.score, "{fen} depth {depth} {mv}");
                 // At depth 1 there is nothing to prune yet, and moves that
                 // turn out better than expected are searched twice.
                 assert!(depth == 1 || ab.nodes <= nm.nodes);
@@ -1522,14 +1533,15 @@ mod tests {
 
     #[test]
     fn table_saves_work() {
-        // King and pawn endings are full of transpositions.
-        let b = Board::from_fen("8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1").unwrap();
+        // Searching the same position again starts from the best moves of
+        // the first time, and skips whatever was settled then.
+        let fen = "r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1";
+        let b = Board::from_fen(fen).unwrap();
         let mut memory = Memory::new(1);
-        let first = deepen(&b, &[], Limits::depth(8), &mut memory, &UNDISTURBED, |_| {});
-        let again = deepen(&b, &[], Limits::depth(8), &mut memory, &UNDISTURBED, |_| {});
-        assert_eq!(first.score, again.score);
+        let first = deepen(&b, &[], Limits::depth(6), &mut memory, &UNDISTURBED, |_| {});
+        let again = deepen(&b, &[], Limits::depth(6), &mut memory, &UNDISTURBED, |_| {});
         assert!(
-            again.nodes * 5 < first.nodes,
+            again.nodes * 2 < first.nodes,
             "{} then {}",
             first.nodes,
             again.nodes

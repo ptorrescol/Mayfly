@@ -64,7 +64,7 @@ pub struct Entry {
     /// The best move found, worth trying first.
     pub best_move: Option<Move>,
     pub score: i32,
-    pub depth: u32,
+    pub depth: i32,
     pub bound: Bound,
     /// The static evaluation, if the search needed it.
     pub eval: Option<i32>,
@@ -72,17 +72,16 @@ pub struct Entry {
 
 impl Entry {
     /// The score to return without searching, if this entry settles the
-    /// matter for a search `depth` plies deep with this window.
-    pub fn cutoff(&self, depth: u32, alpha: i32, beta: i32) -> Option<i32> {
-        if self.depth < depth {
-            return None;
-        }
-        match self.bound {
-            Bound::Exact => Some(self.score.clamp(alpha, beta)),
-            Bound::Lower if self.score >= beta => Some(beta),
-            Bound::Upper if self.score <= alpha => Some(alpha),
-            _ => None,
-        }
+    /// matter for a search `depth` plies deep with this window. It can lie
+    /// outside the window, like any score the search returns.
+    pub fn cutoff(&self, depth: i32, alpha: i32, beta: i32) -> Option<i32> {
+        let settled = match self.bound {
+            Bound::Exact => true,
+            Bound::Lower => self.score >= beta,
+            Bound::Upper => self.score <= alpha,
+            Bound::Empty => false,
+        };
+        (settled && self.depth >= depth).then_some(self.score)
     }
 }
 
@@ -143,7 +142,7 @@ impl TranspositionTable {
         Some(Entry {
             best_move: (slot.mv != Move::default()).then_some(slot.mv),
             score: score_from_table(slot.score as i32, ply),
-            depth: slot.depth as u32,
+            depth: slot.depth as i32,
             bound: slot.bound,
             eval: (slot.eval != NO_EVAL).then_some(slot.eval as i32),
         })
@@ -154,7 +153,7 @@ impl TranspositionTable {
         let index = self.index(key);
         let slot = &mut self.slots[index];
         // A deeper result of this search took more work, so it stays.
-        if slot.age == age && slot.depth as u32 > entry.depth {
+        if slot.age == age && slot.depth as i32 > entry.depth {
             return;
         }
         // When no move was good enough there is no best one. An older
@@ -205,7 +204,7 @@ mod tests {
     use crate::search::MATE;
     use crate::types::Square;
 
-    fn entry(score: i32, depth: u32, bound: Bound) -> Entry {
+    fn entry(score: i32, depth: i32, bound: Bound) -> Entry {
         Entry {
             best_move: None,
             score,
@@ -321,9 +320,9 @@ mod tests {
         // Not deep enough.
         assert_eq!(entry(50, 3, Bound::Exact).cutoff(4, 0, 100), None);
         assert_eq!(entry(50, 4, Bound::Exact).cutoff(4, 0, 100), Some(50));
-        assert_eq!(entry(150, 4, Bound::Exact).cutoff(4, 0, 100), Some(100));
-        assert_eq!(entry(150, 4, Bound::Lower).cutoff(4, 0, 100), Some(100));
-        assert_eq!(entry(-50, 4, Bound::Upper).cutoff(4, 0, 100), Some(0));
+        assert_eq!(entry(150, 4, Bound::Exact).cutoff(4, 0, 100), Some(150));
+        assert_eq!(entry(150, 4, Bound::Lower).cutoff(4, 0, 100), Some(150));
+        assert_eq!(entry(-50, 4, Bound::Upper).cutoff(4, 0, 100), Some(-50));
         // A limit inside the window doesn't say which side of it.
         assert_eq!(entry(50, 4, Bound::Lower).cutoff(4, 0, 100), None);
         assert_eq!(entry(50, 4, Bound::Upper).cutoff(4, 0, 100), None);

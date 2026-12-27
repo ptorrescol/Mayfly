@@ -99,8 +99,8 @@ impl History {
 
     /// The quiet move `mv` caused a cutoff with `depth` plies left to
     /// search, after the quiet moves in `failed` hadn't.
-    pub fn record(&mut self, board: &Board, mv: Move, failed: &[Move], before: Before, depth: u32) {
-        let bonus = (BONUS * (depth * depth) as i32).min(BONUS_MAX);
+    pub fn record(&mut self, board: &Board, mv: Move, failed: &[Move], before: Before, depth: i32) {
+        let bonus = (BONUS * depth * depth).min(BONUS_MAX);
         self.add(board, mv, before, bonus);
         for &mv in failed {
             self.add(board, mv, before, -bonus);
