@@ -129,6 +129,11 @@ impl MoveList {
         self.len += 1;
     }
 
+    /// Keeps only the first `len` moves.
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+
     /// Keeps only the moves for which `keep` returns true.
     pub fn retain(&mut self, mut keep: impl FnMut(Move) -> bool) {
         let mut kept = 0;

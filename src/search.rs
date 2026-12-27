@@ -1055,7 +1055,10 @@ fn alpha_beta(
     let mut best_move = None;
     // How many moves have been looked at, with this one.
     let mut count = 0;
-    for i in 0..moves.len() {
+    let mut next_move = 0;
+    while next_move < moves.len() {
+        let i = next_move;
+        next_move += 1;
         let mv = pick_best(&mut moves, &mut scores, i);
         if excluded == Some(mv) {
             continue;
@@ -1065,7 +1068,11 @@ fn alpha_beta(
         let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
         let history = if quiet {
             quiets += 1;
-            state.history.score(board, mv, before, attacked)
+            if scores[i] < KILLER_2 {
+                scores[i]
+            } else {
+                state.history.score(board, mv, before, attacked)
+            }
         } else {
             0
         };
@@ -1086,6 +1093,13 @@ fn alpha_beta(
                 let late = depth <= LATE_MOVE_MAX_DEPTH && quiets > limit;
                 let futile = left <= FUTILITY_MAX_DEPTH && hope <= alpha;
                 if !quiet_check && (late || futile) {
+                    // The other quiet moves have a worse history, so the
+                    // same goes for them. Don't even sort them.
+                    if scores[i] < KILLER_2 {
+                        let checks = |mv| board.quiet_move_checks(mv, &check_squares);
+                        let keep = |mv| !is_quiet(mv) || checks(mv);
+                        count += drop_moves(&mut moves, &mut scores, next_move, keep);
+                    }
                     continue;
                 }
             }
@@ -1562,6 +1576,27 @@ fn pick_best(moves: &mut [Move], scores: &mut [i32], i: usize) -> Move {
     moves[i]
 }
 
+/// Takes out the moves from position `from` on that `keep` is false for,
+/// and returns how many there were.
+fn drop_moves(
+    moves: &mut MoveList,
+    scores: &mut [i32],
+    from: usize,
+    keep: impl Fn(Move) -> bool,
+) -> i32 {
+    let mut kept = from;
+    for i in from..moves.len() {
+        if keep(moves[i]) {
+            moves[kept] = moves[i];
+            scores[kept] = scores[i];
+            kept += 1;
+        }
+    }
+    let dropped = moves.len() - kept;
+    moves.truncate(kept);
+    dropped as i32
+}
+
 /// A move that neither captures nor promotes. Only these are remembered as
 /// killers and in the history: captures are already ordered well by
 /// MVV-LVA.
@@ -1875,14 +1910,11 @@ mod tests {
 
     #[test]
     fn pruning_cuts_nodes() {
-        // Depth 6 takes about 34 thousand nodes. Without null moves it's
-        // about 41 thousand, without late move reductions 51, without
-        // either half of futility pruning over 35, without late move
-        // pruning 62, and with losing captures in the quiescence search 62.
+        // Depth 6 takes about 3 thousand nodes. It was 33 thousand in 1.0.0.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 34_500, "{}", r.nodes);
+        assert!(r.nodes < 3_500, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys
