@@ -1234,6 +1234,13 @@ fn alpha_beta(
             .history
             .record_captures(board, good, &failed_captures, depth);
     }
+    // Nothing works here, so the move that led here was a good one.
+    if best <= old_alpha && whole && !exact {
+        let [last, _] = before;
+        if let Some(last) = last {
+            state.history.praise(last, state.before(ply - 1), depth);
+        }
+    }
     if whole {
         let bound = bound(best, old_alpha, beta);
         // The network can only judge quiet positions, so it isn't to blame

@@ -17,6 +17,9 @@
 //! special in general, but it may well be the answer whenever a pawn has
 //! just attacked that knight. All three scores added up are the guess.
 //!
+//! A move also gains when nothing works against it, though only as a reply
+//! and as a follow-up.
+//!
 //! The search uses it twice: to try the promising moves first, and to
 //! decide how closely to look at the later ones.
 //!
@@ -141,6 +144,16 @@ impl History {
         );
         for earlier in before.into_iter().flatten() {
             adjust(&mut self.after[earlier.index()][played], bonus);
+        }
+    }
+
+    /// Nothing worked against the move `last`, which came after `before`.
+    pub fn praise(&mut self, last: Played, before: Before, depth: i32) {
+        for earlier in before.into_iter().flatten() {
+            adjust(
+                &mut self.after[earlier.index()][last.index()],
+                bonus(depth) / 2,
+            );
         }
     }
 
