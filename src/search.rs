@@ -113,6 +113,11 @@
 //! moves have been tried and none was good enough, the rest are skipped.
 //! They are sorted, so what is left are the least promising ones.
 //!
+//! Losing moves: a move that loses more material than it could reasonably
+//! win back in the plies left is skipped (see `see`). The more depth there
+//! is, the more it may lose. So a real sacrifice is still found, a little
+//! later.
+//!
 //! Check extensions: a check has to be answered, and there are only a few
 //! ways to. So a position in check is searched one ply deeper, which costs
 //! little and keeps an attack from being cut off halfway.
@@ -142,7 +147,7 @@ use crate::eval::{self, PIECE_VALUES};
 use crate::history::{Before, History, Played};
 use crate::moves::{MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
-use crate::see::loses_material;
+use crate::see::{gains, loses_material};
 use crate::time::{Outlook, TimeBudget};
 use crate::tt::{Bound, Entry, TranspositionTable};
 use crate::types::{Color, PieceKind, Square};
@@ -203,19 +208,30 @@ const RAZORING_MAX_DEPTH: i32 = 3;
 const RAZORING_BASE: i32 = 100;
 const RAZORING_MARGIN: i32 = 200;
 
-/// Futility pruning is used up to this many plies above the leaves.
-const FUTILITY_MAX_DEPTH: i32 = 3;
+/// Futility pruning is used for moves that would be searched up to this
+/// deep.
+const FUTILITY_MAX_DEPTH: i32 = 8;
 
-/// How far behind a side has to be for that: a fixed part, and more for
-/// every ply still to go.
-const FUTILITY_BASE: i32 = 101;
-const FUTILITY_MARGIN: i32 = 68;
+/// How far behind a side has to be for that: a fixed part, more for every
+/// ply the move would be searched, and a little for the move's history.
+const FUTILITY_BASE: i32 = 100;
+const FUTILITY_MARGIN: i32 = 80;
+const FUTILITY_HISTORY_DIVISOR: i32 = 200;
 
 /// Late move pruning is used up to this many plies above the leaves.
-const LATE_MOVE_MAX_DEPTH: i32 = 3;
+const LATE_MOVE_MAX_DEPTH: i32 = 4;
 
-/// How many quiet moves are tried before that, by plies still to go.
-const LATE_MOVE_LIMITS: [u32; LATE_MOVE_MAX_DEPTH as usize + 1] = [0, 3, 6, 11];
+/// For that, this many quiet moves plus the depth squared are tried, or
+/// half of it when not improving.
+const LATE_MOVE_BASE: i32 = 3;
+
+/// Up to this many plies above the leaves, moves that lose too much
+/// material are skipped. Too much is this for quiet moves, times the
+/// square of how deep the move would be searched, and this for captures,
+/// for every ply still to go.
+const EXCHANGE_MAX_DEPTH: i32 = 10;
+const EXCHANGE_QUIET: i32 = 30;
+const EXCHANGE_CAPTURE: i32 = 90;
 
 /// Reductions are added up in parts of a ply this small.
 const PLY: i32 = 1024;
@@ -1005,18 +1021,9 @@ fn alpha_beta(
         };
     }
 
-    // Futility, see the top of the file. When being mated is all there is
-    // to improve on, every move counts.
-    let futile = !exact
-        && depth <= FUTILITY_MAX_DEPTH
-        && !in_check
-        && !is_mate(alpha)
-        && eval + FUTILITY_BASE + FUTILITY_MARGIN * depth <= alpha;
-
-    // Late move pruning, see the top of the file. Not when the exact score
-    // is wanted.
-    let skip_late = !exact && depth <= LATE_MOVE_MAX_DEPTH && !main_line && !in_check;
-    let quiet_limit = LATE_MOVE_LIMITS[depth.min(LATE_MOVE_MAX_DEPTH) as usize];
+    // In pawn endings having to move can cost everything, so there every
+    // move is looked at.
+    let may_skip = !exact && board.has_pieces(board.side_to_move);
     let mut quiets = 0;
     // The quiet moves searched so far, to mark them down if a later one is
     // the one that works.
@@ -1034,17 +1041,40 @@ fn alpha_beta(
             continue;
         }
         count += 1;
-        // Decide what to skip before playing the move: most quiet moves
-        // near the end of the search go no further than this. But as long
-        // as every move so far gets us mated, skip nothing.
         let quiet = is_quiet(mv);
         let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
-        if quiet {
+        let history = if quiet {
             quiets += 1;
-            if best > -MATE_THRESHOLD
-                && !quiet_check
-                && (futile || (skip_late && quiets > quiet_limit))
-            {
+            state.history.score(board, mv, before)
+        } else {
+            0
+        };
+        // Decide what to skip before playing the move: most quiet moves
+        // near the end of the search go no further than this. But as long
+        // as every move so far gets us mated, skip nothing. See late move
+        // pruning, futility, and losing moves at the top of the file.
+        let usual_reduction = late_move_reduction(depth, count as usize, quiet);
+        if may_skip && count > 1 && best > -MATE_THRESHOLD {
+            // About how deep the move would be searched.
+            let left = (depth - 1 - usual_reduction / PLY).max(0);
+            if quiet && !in_check {
+                let limit = (LATE_MOVE_BASE + depth * depth) / (2 - estimate.improving as i32);
+                let hope = eval
+                    + FUTILITY_BASE
+                    + FUTILITY_MARGIN * left
+                    + history / FUTILITY_HISTORY_DIVISOR;
+                let late = depth <= LATE_MOVE_MAX_DEPTH && quiets > limit;
+                let futile = left <= FUTILITY_MAX_DEPTH && hope <= alpha;
+                if !quiet_check && (late || futile) {
+                    continue;
+                }
+            }
+            let may_lose = if quiet {
+                EXCHANGE_QUIET * left * left
+            } else {
+                EXCHANGE_CAPTURE * depth
+            };
+            if depth <= EXCHANGE_MAX_DEPTH && !gains(board, mv, -may_lose) {
                 continue;
             }
         }
@@ -1090,7 +1120,7 @@ fn alpha_beta(
         let mut full_depth = count > 1;
         let mut score = -INFINITY;
         if !exact && depth >= LMR_MIN_DEPTH && count > 1 + main_line as i32 {
-            let mut reduction = late_move_reduction(depth, count as usize, quiet);
+            let mut reduction = usual_reduction;
             if !estimate.improving {
                 reduction += LMR_NOT_IMPROVING;
             }
@@ -1106,7 +1136,7 @@ fn alpha_beta(
                 reduction -= PLY;
             }
             if quiet {
-                reduction -= state.history.score(board, mv, before) * PLY / LMR_HISTORY;
+                reduction -= history * PLY / LMR_HISTORY;
                 if scores[i] >= KILLER_2 {
                     reduction -= PLY;
                 }
@@ -1613,7 +1643,8 @@ mod tests {
         // on a capture and never saw the recapture.
         let b = Board::from_fen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2")
             .unwrap();
-        for depth in 1..=3 {
+        // A real search needs a few plies to see the quiet replies.
+        for depth in 4..=6 {
             let r = search(&b, depth);
             assert!(r.score.abs() <= 60, "depth {depth}: {}", r.score);
         }

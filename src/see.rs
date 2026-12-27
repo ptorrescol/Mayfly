@@ -22,8 +22,15 @@ const VALUES: [i32; 6] = [100, 300, 300, 500, 900, 10_000];
 /// True if `mv` is a capture that ends up losing material. Promotions
 /// never count as losing.
 pub fn loses_material(board: &Board, mv: Move) -> bool {
-    if !mv.is_capture() || mv.promoted_to().is_some() {
-        return false;
+    mv.is_capture() && mv.promoted_to().is_none() && !gains(board, mv, 0)
+}
+
+/// True if `mv` wins at least `goal` once all the captures on its target
+/// square are done. With a goal below zero that much may be lost. Works
+/// for any move: a quiet one may put the piece where it can be taken.
+pub fn gains(board: &Board, mv: Move, goal: i32) -> bool {
+    if mv.is_castle() {
+        return goal <= 0;
     }
     let (from, to) = (mv.from(), mv.to());
     let value_on = |sq| {
@@ -33,17 +40,26 @@ pub fn loses_material(board: &Board, mv: Move) -> bool {
     };
     // In en passant the target square is empty, and the pawn stands
     // beside the one that takes it.
-    let victim = if mv.is_en_passant() {
+    let mut won = if mv.is_en_passant() {
         VALUES[PieceKind::Pawn.index()]
     } else {
         value_on(to)
     };
+    let mut moved = value_on(from);
+    if let Some(kind) = mv.promoted_to() {
+        moved = VALUES[kind.index()];
+        won += moved - VALUES[PieceKind::Pawn.index()];
+    }
 
-    // What is won if the capturing piece is lost in return. If that is
-    // no loss, nothing the opponent does can turn it into one.
-    let mut balance = victim - value_on(from);
-    if balance >= 0 {
+    // If even keeping the piece isn't enough, nothing is.
+    if won < goal {
         return false;
+    }
+    // What is won if the piece is lost in return. If that is still enough,
+    // nothing the opponent does can change it.
+    let mut balance = won - goal - moved;
+    if balance >= 0 {
+        return true;
     }
 
     let mut occupied = board.occupied();
@@ -86,7 +102,7 @@ pub fn loses_material(board: &Board, mv: Move) -> bool {
             break;
         }
     }
-    side == board.side_to_move
+    side != board.side_to_move
 }
 
 /// All pieces of both sides that attack `sq`.
@@ -154,6 +170,27 @@ mod tests {
     fn en_passant_and_promotions() {
         assert!(!loses("4k3/2p5/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6"));
         assert!(!loses("3rk3/2P5/8/8/8/8/8/4K3 w - - 0 1", "c7d8q"));
+    }
+
+    #[test]
+    fn goals_and_quiet_moves() {
+        let gains = |fen: &str, mv: &str, goal| {
+            let board = Board::from_fen(fen).unwrap();
+            gains(&board, board.parse_move(mv).unwrap(), goal)
+        };
+        // A rook takes a protected knight: 300 won, 500 lost.
+        let fen = "4k3/8/4p3/3n4/8/8/3R4/4K3 w - - 0 1";
+        assert!(gains(fen, "d2d5", -200) && !gains(fen, "d2d5", -199));
+        // Unprotected it is worth a knight and no more.
+        let fen = "4k3/8/8/3n4/8/8/3R4/4K3 w - - 0 1";
+        assert!(gains(fen, "d2d5", 300) && !gains(fen, "d2d5", 301));
+        // Next to a pawn that can take her the queen is lost for nothing.
+        let fen = "4k3/8/4p3/8/8/8/3Q4/4K3 w - - 0 1";
+        assert!(gains(fen, "d2d4", 0) && !gains(fen, "d2d5", 0));
+        assert!(gains(fen, "d2d5", -900) && !gains(fen, "d2d5", -899));
+        // Castling never loses anything.
+        let fen = "4k3/8/8/8/8/8/8/4K2R w K - 0 1";
+        assert!(gains(fen, "e1g1", 0) && !gains(fen, "e1g1", 1));
     }
 
     #[test]
