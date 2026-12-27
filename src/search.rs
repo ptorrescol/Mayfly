@@ -90,8 +90,9 @@
 //! a few moves later can be missed. But the time saved lets the whole
 //! search go deeper. How much less depends on many things: how late the
 //! move comes, how deep the search is, whether we are improving, how the
-//! move has done before (see `history`), and whether some other move is
-//! expected to settle the position anyway.
+//! move has done before (see `history`), whether some other move is
+//! expected to settle the position anyway, and how often the opponent has
+//! just had a good answer in similar positions.
 //!
 //! Reverse futility pruning: near the end of the search, a side that is
 //! far ahead of what the opponent will allow is not going to lose all of
@@ -270,6 +271,10 @@ const LMR_NOT_IMPROVING: i32 = 512;
 const LMR_HISTORY: i32 = 10_000;
 const LMR_CAPTURE_HISTORY: i32 = 8_192;
 
+/// One ply less deep once the opponent had more good answers than this,
+/// here or in the sister positions.
+const LMR_CUTOFFS: i32 = 3;
+
 /// When a reduced search beats alpha, the full one goes a ply deeper than
 /// planned if the score is this much above the best so far, and a ply less
 /// deep if it isn't even this much above it.
@@ -429,6 +434,9 @@ struct SearchState<'a> {
     accumulators: Accumulators,
     /// The static score at each ply of that line, None in check.
     evals: [Option<i32>; PLAYED_SIZE],
+    /// How many positions at each ply had a move that reached beta, since
+    /// the search last entered the position two plies before.
+    cutoffs: [i32; PLAYED_SIZE],
 }
 
 /// When one side has only its king left, the handwritten evaluation knows
@@ -471,6 +479,7 @@ impl<'a> SearchState<'a> {
             root_nodes: Vec::new(),
             accumulators: Accumulators::new(board),
             evals: [None; PLAYED_SIZE],
+            cutoffs: [0; PLAYED_SIZE],
         }
     }
 
@@ -1039,6 +1048,7 @@ fn alpha_beta(
     let mut failed = MoveList::new();
     let mut failed_captures = MoveList::new();
 
+    state.cutoffs[ply as usize + 2] = 0;
     let check_squares = board.check_squares();
     let old_alpha = alpha;
     let mut best = -INFINITY;
@@ -1143,6 +1153,10 @@ fn alpha_beta(
             if likely_cut {
                 reduction += PLY;
             }
+            // Our moves here and in sister positions keep being answered.
+            if state.cutoffs[ply as usize + 1] > LMR_CUTOFFS {
+                reduction += PLY;
+            }
             // Moves that give check or get out of it are forcing, and
             // killers have proved themselves.
             if quiet_check || in_check {
@@ -1186,6 +1200,7 @@ fn alpha_beta(
                 alpha = score;
                 best_move = Some(mv);
                 if score >= beta {
+                    state.cutoffs[ply as usize] += 1;
                     // Cutoff: this move is already too good, the opponent
                     // will avoid this position. No need to try the others.
                     break;
