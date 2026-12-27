@@ -29,7 +29,9 @@
 //!
 //! The evaluation is a small neural network (see `nnue`). Only when a side
 //! has nothing but its king left do the handwritten rules take over (see
-//! `eval`), because they know how to finish such an ending.
+//! `eval`), because they know how to finish such an ending. The search
+//! also notices in what kind of positions the network is usually wrong, and
+//! corrects for it (see `correction`).
 //!
 //! Move ordering: alpha-beta gives the same answer whatever order the
 //! moves are tried in, but it only prunes when a good move comes early.
@@ -133,6 +135,7 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use crate::board::Board;
+use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{Before, History, Played};
 use crate::moves::{MAX_MOVES, Move, MoveList};
@@ -322,6 +325,7 @@ impl Control {
 pub struct Memory {
     pub table: TranspositionTable,
     pub history: History,
+    pub correction: Correction,
 }
 
 impl Memory {
@@ -330,6 +334,7 @@ impl Memory {
         Memory {
             table: TranspositionTable::new(megabytes),
             history: History::new(),
+            correction: Correction::new(),
         }
     }
 
@@ -337,6 +342,7 @@ impl Memory {
     pub fn clear(&mut self) {
         self.table.clear();
         self.history.clear();
+        self.correction.clear();
     }
 }
 
@@ -345,6 +351,7 @@ struct SearchState<'a> {
     nodes: u64,
     killers: Killers,
     history: &'a mut History,
+    correction: &'a mut Correction,
     /// A move the next call of `alpha_beta` has to leave out, to find out
     /// how good the others are. See singular extensions.
     excluded: Option<Move>,
@@ -400,6 +407,7 @@ impl<'a> SearchState<'a> {
             nodes: 0,
             killers: [[None; 2]; MAX_PLY],
             history: &mut memory.history,
+            correction: &mut memory.correction,
             excluded: None,
             played: [None; PLAYED_SIZE],
             tt: &mut memory.table,
@@ -926,11 +934,13 @@ fn alpha_beta(
     // in the table comes from a search, even if not one deep enough to be
     // the answer. So it is the better guess, unless it is only a limit on
     // the wrong side: "at least 50" doesn't say anything against 80.
-    let eval = if in_check {
+    let network = if in_check {
         -INFINITY
     } else {
         *known_eval.get_or_insert_with(|| state.evaluate(board, ply))
     };
+    let last = state.before(ply)[0];
+    let eval = network + state.correction.get(board, last);
     let likely = match known {
         Some(entry) if !in_check && !is_mate(entry.score) => entry.refine(eval),
         _ => eval,
@@ -938,6 +948,7 @@ fn alpha_beta(
 
     state.evals[ply as usize] = (!in_check).then_some(eval);
     let estimate = Estimate {
+        network,
         at_first: eval,
         likely,
         improving: !in_check && state.improving(ply, eval),
@@ -1109,11 +1120,23 @@ fn alpha_beta(
         state.history.record(board, mv, &failed, before, depth);
     }
     if whole {
+        let bound = bound(best, old_alpha, beta);
+        // The network can only judge quiet positions, so it isn't to blame
+        // when a capture changes everything. And a limit only shows an
+        // error if the evaluation is on the wrong side of it.
+        let wrong = match bound {
+            Bound::Lower => best > eval,
+            Bound::Upper => best < eval,
+            _ => true,
+        };
+        if wrong && !exact && !in_check && !is_mate(best) && best_move.is_none_or(is_quiet) {
+            state.correction.learn(board, last, best - eval, depth);
+        }
         let entry = Entry {
             best_move,
             score: best,
             depth,
-            bound: bound(best, old_alpha, beta),
+            bound,
             eval: known_eval,
         };
         state.tt.put(key, ply, entry);
@@ -1137,6 +1160,7 @@ fn settle_early(
     state: &mut SearchState,
 ) -> Option<i32> {
     let Estimate {
+        network,
         at_first,
         likely,
         improving,
@@ -1144,7 +1168,7 @@ fn settle_early(
 
     // Razoring.
     if depth <= RAZORING_MAX_DEPTH && likely + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
-        let score = quiescence(board, beta - 1, beta, ply, Some(at_first), state);
+        let score = quiescence(board, beta - 1, beta, ply, Some(network), state);
         if state.stopped || score < beta {
             return Some(score);
         }
@@ -1191,7 +1215,10 @@ fn settle_early(
 /// What there is to know about a position before searching its moves.
 #[derive(Clone, Copy)]
 struct Estimate {
-    /// The evaluation at first sight.
+    /// What the network says.
+    network: i32,
+    /// The same with the network's usual errors taken out, see
+    /// `correction`.
     at_first: i32,
     /// The same, or the table's score if that is closer to the truth.
     likely: i32,
@@ -1239,7 +1266,7 @@ fn late_move_reduction(depth: i32, move_index: usize, history: i32) -> i32 {
 /// allowed (the side to move must get out of check), and only captures
 /// are tried. Handling that properly can come later.
 ///
-/// `known_eval` is the evaluation of `board`, if the caller has it.
+/// `known_eval` is what the network says about `board`, if the caller knows.
 fn quiescence(
     board: &Board,
     mut alpha: i32,
@@ -1252,7 +1279,9 @@ fn quiescence(
         return 0;
     }
 
-    let mut best = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
+    let network = known_eval.unwrap_or_else(|| state.evaluate(board, ply));
+    let last = state.before(ply)[0];
+    let mut best = network + state.correction.get(board, last);
     if best >= beta || ply >= LAST_PLY {
         return best;
     }
@@ -1275,6 +1304,7 @@ fn quiescence(
         let mut next = board.clone();
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
+        state.played[ply as usize] = Some(Played::new(board, mv));
         let score = -quiescence(&next, -beta, -alpha, ply + 1, None, state);
         if state.stopped {
             return 0;

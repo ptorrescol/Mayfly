@@ -50,7 +50,11 @@ impl Played {
         Played((piece * 64 + mv.to().index()) as u16)
     }
 
-    fn index(self) -> usize {
+    /// How many there are.
+    pub const COUNT: usize = PLAYED;
+
+    /// Its number, below `COUNT`.
+    pub fn index(self) -> usize {
         self.0 as usize
     }
 }
