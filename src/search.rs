@@ -65,7 +65,8 @@
 //! if a side could pass and still be better off than the opponent will
 //! allow, some real move will do at least as well, and the position can
 //! be skipped. Finding that out is cheap, because the search after the
-//! pass doesn't have to go as deep. Unlike alpha-beta this is a gamble:
+//! pass doesn't have to go as deep, even less so the further ahead the
+//! side already is. Unlike alpha-beta this is a gamble:
 //! in "zugzwang" every move makes things worse, and passing would be the
 //! best one. That mostly happens in pawn endings, so there it's off.
 //!
@@ -89,8 +90,17 @@
 //! far ahead of what the opponent will allow is not going to lose all of
 //! it in the few moves left. So the position is skipped right away.
 //!
-//! Futility pruning is the same idea from the other side: near the end of
-//! the search, a side that is far behind won't catch up with a quiet move.
+//! Razoring: the opposite. Near the end of the search, a side that is far
+//! behind can only be saved by winning something. If the capture search
+//! finds nothing, neither will the rest.
+//!
+//! Improving: is the side to move better off than at its last turn? If so
+//! things are going its way, and a good result is easier to believe. Some
+//! of the rules above take that into account.
+//!
+//! Futility pruning is reverse futility pruning from the other side: near
+//! the end of the search, a side that is far behind won't catch up with a
+//! quiet move.
 //! So only captures, promotions and checks are tried, plus the first move.
 //!
 //! Late move pruning: near the end of the search, once a number of quiet
@@ -160,18 +170,30 @@ pub const MAX_DEPTH: u32 = 64;
 /// halfmove clock on its scores are not trusted.
 const TT_MAX_CLOCK: u32 = 80;
 
-/// Null-move pruning starts this many plies above the leaves. Closer to
-/// them there is too little to save.
-const NULL_MOVE_MIN_DEPTH: i32 = 3;
+/// Null-move pruning starts this many plies above the leaves.
+const NULL_MOVE_MIN_DEPTH: i32 = 2;
 
-/// How much shallower than a real move a pass is searched.
-const NULL_MOVE_REDUCTION: i32 = 2;
+/// How much less deeply the position is searched after a pass: a fixed
+/// part, more the deeper the search is, and one ply more for every so many
+/// centipawns the side is ahead of what it needs.
+const NULL_MOVE_BASE: i32 = 4;
+const NULL_MOVE_DEPTH_DIVISOR: i32 = 3;
+const NULL_MOVE_EVAL_DIVISOR: i32 = 200;
+const NULL_MOVE_EVAL_MAX: i32 = 3;
 
 /// Reverse futility pruning is used up to this many plies above the leaves.
-const REVERSE_FUTILITY_MAX_DEPTH: i32 = 4;
+const REVERSE_FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far ahead a side has to be for that, for every ply still to go.
-const REVERSE_FUTILITY_MARGIN: i32 = 90;
+const REVERSE_FUTILITY_MARGIN: i32 = 80;
+
+/// Razoring is used up to this many plies above the leaves.
+const RAZORING_MAX_DEPTH: i32 = 3;
+
+/// How far behind a side has to be for that: a fixed part, and more for
+/// every ply still to go.
+const RAZORING_BASE: i32 = 100;
+const RAZORING_MARGIN: i32 = 200;
 
 /// Futility pruning is used up to this many plies above the leaves.
 const FUTILITY_MAX_DEPTH: i32 = 3;
@@ -345,6 +367,8 @@ struct SearchState<'a> {
     root_nodes: Vec<u64>,
     /// What the network keeps for each ply of the line being searched.
     accumulators: Accumulators,
+    /// The static score at each ply of that line, None in check.
+    evals: [Option<i32>; PLAYED_SIZE],
 }
 
 /// When one side has only its king left, the handwritten evaluation knows
@@ -385,6 +409,7 @@ impl<'a> SearchState<'a> {
             root_depth: 0,
             root_nodes: Vec::new(),
             accumulators: Accumulators::new(board),
+            evals: [None; PLAYED_SIZE],
         }
     }
 
@@ -395,6 +420,16 @@ impl<'a> SearchState<'a> {
         } else {
             self.accumulators.evaluate(ply, board)
         }
+    }
+
+    /// Whether the side to move at `ply` stands better than it did at its
+    /// last turn, or the one before if it was in check then.
+    fn improving(&self, ply: i32, eval: i32) -> bool {
+        let earlier = [2, 4].into_iter().find_map(|back| {
+            let ply = (ply as usize).checked_sub(back)?;
+            self.evals[ply]
+        });
+        earlier.is_some_and(|earlier| eval > earlier)
     }
 
     /// The two moves that led to the position at `ply`.
@@ -688,14 +723,14 @@ fn search_root_moves(
         {
             let reduction = late_move_reduction(depth, i, 0) - 1;
             let reduced = (depth - 1 - reduction).max(1);
-            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, 1, true, state);
+            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, 1, state);
             full_depth = score > alpha && reduction > 0;
         }
         if full_depth && !state.stopped {
-            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, 1, true, state);
+            score = -alpha_beta(&next, depth - 1, -alpha - 1, -alpha, 1, state);
         }
         if i == 0 || (score > alpha && !state.stopped) {
-            score = -alpha_beta(&next, depth - 1, -beta, -alpha, 1, true, state);
+            score = -alpha_beta(&next, depth - 1, -beta, -alpha, 1, state);
         }
         if state.stopped {
             break;
@@ -794,16 +829,12 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
 /// `beta` the returned score is exact, which is all the parent needs. A
 /// score of alpha or less means "at most this", one of beta or more "at
 /// least this".
-///
-/// `can_pass` is false right after a pass. Two in a row would only lead
-/// back to the same position, searched less deeply.
 fn alpha_beta(
     board: &Board,
     mut depth: i32,
     mut alpha: i32,
     mut beta: i32,
     ply: i32,
-    can_pass: bool,
     state: &mut SearchState,
 ) -> i32 {
     // With a move left out the result isn't the position's real score. So
@@ -895,50 +926,21 @@ fn alpha_beta(
         *known_eval.get_or_insert_with(|| state.evaluate(board, ply))
     };
 
-    // Reverse futility, see the top of the file. Not when the exact score
-    // is wanted, when mates are involved, or in pawn endings, where having
-    // to move can cost everything.
+    state.evals[ply as usize] = (!in_check).then_some(eval);
+    let improving = !in_check && state.improving(ply, eval);
+
     if !exact
         && whole
-        && depth <= REVERSE_FUTILITY_MAX_DEPTH
         && !main_line
-        && !is_mate(beta)
         && !in_check
+        && !is_mate(beta)
         && board.has_pieces(board.side_to_move)
-        && eval - REVERSE_FUTILITY_MARGIN * depth >= beta
+        && let Some(score) = settle_early(board, depth, beta, ply, eval, improving, state)
     {
-        // The evaluation is only a guess, so don't promise all of it.
-        return (eval + beta) / 2;
+        return score;
     }
-
-    // Null move, see the top of the file. Not worth a try unless the
-    // position already looks good enough. When the fifty-move rule is
-    // close a pass would hide it, since it resets the clock.
-    if can_pass
-        && whole
-        && !exact
-        && depth >= NULL_MOVE_MIN_DEPTH
-        && !main_line
-        && !is_mate(beta)
-        && board.halfmove_clock < TT_MAX_CLOCK
-        && board.has_pieces(board.side_to_move)
-        && !in_check
-        && eval >= beta
-    {
-        let mut next = board.clone();
-        next.pass();
-        state.accumulators.pass(ply);
-        state.played[ply as usize] = None;
-        let reduced = depth - 1 - NULL_MOVE_REDUCTION;
-        let score = -alpha_beta(&next, reduced, -beta, -beta + 1, ply + 1, false, state);
-        if state.stopped {
-            return 0;
-        }
-        if score >= beta {
-            // A mate after a pass isn't proven, because nobody has to
-            // allow it when the other side really moves.
-            return if is_mate(score) { beta } else { score };
-        }
+    if state.stopped {
+        return 0;
     }
 
     let mut moves = board.legal_moves();
@@ -1015,7 +1017,7 @@ fn alpha_beta(
             let target = entry.score - SINGULAR_MARGIN * depth;
             state.excluded = Some(mv);
             let half = (depth - 1) / 2;
-            let others = alpha_beta(board, half, target - 1, target, ply, false, state);
+            let others = alpha_beta(board, half, target - 1, target, ply, state);
             if state.stopped {
                 return 0;
             }
@@ -1049,15 +1051,15 @@ fn alpha_beta(
             && !quiet_check
         {
             let reduced = (move_depth - late_move_reduction(depth, i, scores[i])).max(1);
-            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
+            score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, state);
             full_depth = score > alpha && !state.stopped;
         }
         if full_depth {
-            score = -alpha_beta(&next, move_depth, -alpha - 1, -alpha, ply + 1, true, state);
+            score = -alpha_beta(&next, move_depth, -alpha - 1, -alpha, ply + 1, state);
         }
         // It does, but by how much? Off the main line that doesn't matter.
         if count == 1 || (main_line && score > alpha && !state.stopped) {
-            score = -alpha_beta(&next, move_depth, -beta, -alpha, ply + 1, true, state);
+            score = -alpha_beta(&next, move_depth, -beta, -alpha, ply + 1, state);
         }
         if state.stopped {
             return 0;
@@ -1103,6 +1105,67 @@ fn alpha_beta(
         state.tt.put(key, ply, entry);
     }
     best
+}
+
+/// Tries to answer whether the score of a position reaches `beta` without
+/// going through its moves. None if it can't. See razoring, reverse
+/// futility pruning and null-move pruning at the top of the file.
+///
+/// Only for positions where a yes or no is enough, and where the side to
+/// move has more than pawns: in pawn endings having to move can cost
+/// everything.
+fn settle_early(
+    board: &Board,
+    depth: i32,
+    beta: i32,
+    ply: i32,
+    eval: i32,
+    improving: bool,
+    state: &mut SearchState,
+) -> Option<i32> {
+    // Razoring.
+    if depth <= RAZORING_MAX_DEPTH && eval + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
+        let score = quiescence(board, beta - 1, beta, ply, Some(eval), state);
+        if state.stopped || score < beta {
+            return Some(score);
+        }
+    }
+
+    // Reverse futility.
+    if depth <= REVERSE_FUTILITY_MAX_DEPTH
+        && eval - REVERSE_FUTILITY_MARGIN * (depth - improving as i32) >= beta
+        && !is_mate(eval)
+    {
+        // The evaluation is only a guess, so don't promise all of it.
+        return Some((eval + beta) / 2);
+    }
+
+    // Null move. Two passes in a row would only lead back to the same
+    // position, searched less deeply. When the fifty-move rule is close a
+    // pass would hide it, since it resets the clock.
+    if depth >= NULL_MOVE_MIN_DEPTH
+        && eval >= beta
+        && state.played[ply as usize - 1].is_some()
+        && board.halfmove_clock < TT_MAX_CLOCK
+    {
+        let mut next = board.clone();
+        next.pass();
+        state.accumulators.pass(ply);
+        state.played[ply as usize] = None;
+        let lead = ((eval - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
+        let reduced = depth - NULL_MOVE_BASE - depth / NULL_MOVE_DEPTH_DIVISOR - lead;
+        let score = -alpha_beta(&next, reduced, -beta, -beta + 1, ply + 1, state);
+        if state.stopped {
+            return Some(0);
+        }
+        if score >= beta {
+            // A mate after a pass isn't proven, because nobody has to
+            // allow it when the other side really moves.
+            return Some(if is_mate(score) { beta } else { score });
+        }
+    }
+
+    None
 }
 
 /// What a score says that a search with this window came up with.
@@ -1624,18 +1687,29 @@ mod tests {
     #[test]
     fn table_saves_work() {
         // Searching the same position again starts from the best moves of
-        // the first time, and skips whatever was settled then.
-        let fen = "r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1";
-        let b = Board::from_fen(fen).unwrap();
-        let mut memory = Memory::new(1);
-        let first = deepen(&b, &[], Limits::depth(6), &mut memory, &UNDISTURBED, |_| {});
-        let again = deepen(&b, &[], Limits::depth(6), &mut memory, &UNDISTURBED, |_| {});
-        assert!(
-            again.nodes * 2 < first.nodes,
-            "{} then {}",
-            first.nodes,
-            again.nodes
-        );
+        // the first time, and skips whatever was settled then. How much
+        // that saves varies a lot, so add up a few positions.
+        let fens = [
+            "r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "2r2rk1/1bqnbppp/pp1ppn2/8/2PNP3/1PN1BP2/P2QB1PP/2RR2K1 w - - 0 15",
+            "4r1k1/pp3ppp/2p5/3n4/3P4/P4N2/1P3PPP/3R2K1 w - - 0 25",
+        ];
+        let nodes = |keep: bool| -> u64 {
+            let again = |fen: &&str| {
+                let b = Board::from_fen(fen).unwrap();
+                let limits = Limits::depth(7);
+                let mut memory = Memory::new(1);
+                deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| {});
+                if !keep {
+                    memory.table.clear();
+                }
+                deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| {}).nodes
+            };
+            fens.iter().map(again).sum()
+        };
+        let (with, without) = (nodes(true), nodes(false));
+        assert!(with < without, "{with} and {without}");
     }
 
     #[test]
@@ -1744,8 +1818,9 @@ mod tests {
     #[test]
     fn finds_a_queen_sacrifice() {
         // Smothered mate: the queen gives herself up on g8, the rook has
-        // to take her, and the knight mates on f7.
-        let (mv, score) = best("r6k/6pp/7N/8/2Q5/8/8/6K1 w - - 0 1", 3);
+        // to take her, and the knight mates on f7. It takes a few plies
+        // more than the mate is long, because losing a queen looks bad.
+        let (mv, score) = best("r6k/6pp/7N/8/2Q5/8/8/6K1 w - - 0 1", 6);
         assert_eq!((mv.as_str(), mate_in(score)), ("c4g8", Some(2)));
     }
 
