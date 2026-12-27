@@ -35,6 +35,7 @@ fn check(fen: &str, limit: Duration, budget: impl Fn(Instant) -> TimeBudget) {
 #[test]
 fn legal_move_within_the_limit() {
     mayfly::attacks::init();
+    mayfly::nnue::prepare();
     for fen in FENS {
         for ms in [5, 10, 50, 200] {
             let time = Duration::from_millis(ms);

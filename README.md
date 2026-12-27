@@ -17,7 +17,7 @@ The margins only cover luck in the games. Mayfly scored about 95% at 1 second an
 The main ideas behind it:
 
 - **Every improvement is measured.** A change that affects how Mayfly plays stays only if it holds up in hundreds or thousands of fast games.
-- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly on 182 million positions.
+- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly on 667 million positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at.
 - **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
 - **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 
@@ -60,7 +60,7 @@ The first book was much smaller and looked far too good: it had learned to beat 
 
 The network replaced the handwritten evaluation, and it was the biggest step of all. It learned from positions that stronger engines had already judged:
 
-1. **Data:** 182 million different positions, a little over half from the [Lichess evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations) and the rest from training data of the Leela Chess Zero and Stockfish projects. Positions in check or with a capture as the best move were left out, because there the search has to find the answer.
+1. **Data:** for the first network, 182 million different positions, a little over half from the [Lichess evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations) and the rest from training data of the Leela Chess Zero and Stockfish projects. Positions in check or with a capture as the best move were left out, because there the search has to find the answer.
 2. **Training:** a small program written for this, also in Rust, showed each network 2 billion positions. The network learned to predict the engine's score and, where it was known, a bit of the game's result.
 3. **Size:** a larger network judges better but is slower. Four sizes were trained and played each other at 1 second per game.
 
@@ -72,6 +72,10 @@ The network replaced the handwritten evaluation, and it was the biggest step of 
 | 1024 | +13 ± 10 |
 
 The last step gained so little that a larger one wasn't tried. Training the largest one for twice as long gave nothing more, and a 512 network trained only on the Lichess positions was 59 Elo weaker (± 29).
+
+**The second network knows where the kings are.** The first one counted a knight on f5 the same whether the enemy king was on g8 or on c8. Now each side has eight sets of weights, chosen by where its own king stands, and sees left and right swapped when that king is on the right half of the board.
+
+At first that made Mayfly weaker, although the network did better on positions kept aside to check it. Those came from the same games as the training positions, so it had learned them partly by heart. With 667 million positions from eight times as many games of the same sources, and a check on games no network had seen, its error there was 13% lower than the first network's. It saw 3 billion positions in training.
 
 ### What each step was worth
 
@@ -97,6 +101,7 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Remembering good replies | +17 ± 13 |
 | Looking deeper when only one move is good | +16 ± 12 |
 | Smarter search: better move order, less work on unpromising moves, better capture search | +285 ± 23 |
+| Network that knows where the kings are | +18 ± 15 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
@@ -145,9 +150,9 @@ Code: `search.rs`, `history.rs`, `correction.rs`, `see.rs`, `tt.rs`
 
 ### Evaluation
 
-A small neural network of the kind called NNUE says how good a position is. It gets 768 yes-or-no inputs, one for each piece on each square, and has one hidden layer of 1024 neurons for each side. The output has eight sets of weights, chosen by how many pieces are left.
+A small neural network of the kind called NNUE says how good a position is. It gets 768 yes-or-no inputs, one for each piece on each square, and has one hidden layer of 1024 neurons for each side. The weights of the inputs come in eight sets, chosen by where that side's king stands. The output has eight sets of weights, chosen by how many pieces are left.
 
-A move changes only two to four of the inputs, so Mayfly updates the hidden layer instead of computing it again. All the arithmetic is in whole numbers, and on processors with AVX2 it handles 16 at a time.
+A move changes only two to four of the inputs, so Mayfly updates the hidden layer instead of computing it again. When a king moves to a square with other weights, it starts from the last position it saw with that set. All the arithmetic is in whole numbers, and on processors with AVX2 it handles 16 at a time.
 
 Code: `nnue.rs`, and the network itself in `network.bin`
 
