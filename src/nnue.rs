@@ -310,9 +310,7 @@ impl Accumulators {
         while !self.line[last].ready[s] {
             // Sums made with other rows are of no use.
             if self.line[last - 1].views[s] != view {
-                self.start_again(ply, view, board);
-                last = ply;
-                break;
+                return self.start_again(ply, view, board, weights);
             }
             last -= 1;
         }
@@ -339,27 +337,118 @@ impl Accumulators {
 
     /// Works out the sums at `ply` from the last position with this view,
     /// by the pieces that are different now.
-    fn start_again(&mut self, ply: usize, view: View, board: &Board) {
+    fn start_again(&mut self, ply: usize, view: View, board: &Board, weights: &Row) -> i32 {
         let s = view.side.index();
         let old = &mut self.remembered[s][view.index()];
+        let mut off = Rows::new();
+        let mut on = Rows::new();
         for color in Color::ALL {
             for kind in PieceKind::ALL {
                 let before = &mut old.pieces[color.index()][kind.index()];
                 let now = board.pieces(color, kind);
                 let row = |square| NETWORK.row(view, (Piece::new(color, kind), square));
                 for square in *before & !now {
-                    add_row(&mut old.sums, row(square), -1);
+                    off.push(row(square));
                 }
                 for square in now & !*before {
-                    add_row(&mut old.sums, row(square), 1);
+                    on.push(row(square));
                 }
                 *before = now;
             }
         }
         let new = &mut self.line[ply];
-        new.sums[s].0 = old.sums.0;
         new.ready[s] = true;
+        switch_many_and_sum(&mut old.sums, &mut new.sums[s], &off, &on, weights)
     }
+}
+
+/// A list of rows. There are at most 32 pieces, so never more than that.
+struct Rows {
+    rows: [&'static Row; 32],
+    len: usize,
+}
+
+impl Rows {
+    fn new() -> Rows {
+        Rows {
+            rows: [&NETWORK.bias; 32],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, row: &'static Row) {
+        self.rows[self.len] = row;
+        self.len += 1;
+    }
+
+    fn all(&self) -> &[&'static Row] {
+        &self.rows[..self.len]
+    }
+}
+
+/// Changes `sums` by any number of rows, copies the result to `copy` and
+/// returns its weighted sum.
+fn switch_many_and_sum(
+    sums: &mut Row,
+    copy: &mut Row,
+    off: &Rows,
+    on: &Rows,
+    weights: &Row,
+) -> i32 {
+    #[cfg(target_arch = "x86_64")]
+    if NETWORK.avx2 {
+        // Safe for the same reason as in `update`.
+        return unsafe { switch_many_and_sum_avx2(sums, copy, off.all(), on.all(), weights) };
+    }
+    for row in off.all() {
+        add_row_plain(sums, row, -1);
+    }
+    for row in on.all() {
+        add_row_plain(sums, row, 1);
+    }
+    copy.0 = sums.0;
+    weighted_sum(copy, weights)
+}
+
+/// Goes through the sums in blocks that fit in the processor's registers.
+/// Each block is read once, changed by all the rows, and written once.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn switch_many_and_sum_avx2(
+    sums: &mut Row,
+    copy: &mut Row,
+    off: &[&Row],
+    on: &[&Row],
+    weights: &Row,
+) -> i32 {
+    const BLOCK: usize = 8;
+    let mut totals = [_mm256_setzero_si256(); 4];
+    for start in (0..HIDDEN).step_by(BLOCK * LANES) {
+        let at = |i: usize| start + i * LANES;
+        let mut block = [_mm256_setzero_si256(); BLOCK];
+        for (i, sum) in block.iter_mut().enumerate() {
+            *sum = unsafe { load(sums, at(i)) };
+        }
+        for row in off {
+            for (i, sum) in block.iter_mut().enumerate() {
+                *sum = _mm256_sub_epi16(*sum, unsafe { load(row, at(i)) });
+            }
+        }
+        for row in on {
+            for (i, sum) in block.iter_mut().enumerate() {
+                *sum = _mm256_add_epi16(*sum, unsafe { load(row, at(i)) });
+            }
+        }
+        for (i, &sum) in block.iter().enumerate() {
+            unsafe {
+                _mm256_store_si256(sums.0.as_mut_ptr().add(at(i)).cast(), sum);
+                _mm256_store_si256(copy.0.as_mut_ptr().add(at(i)).cast(), sum);
+            }
+            let total = &mut totals[i % 4];
+            *total = _mm256_add_epi32(*total, product(sum, unsafe { load(weights, at(i)) }));
+        }
+    }
+    add_lanes(totals)
 }
 
 /// The score of a single position, without a search around it.
@@ -578,7 +667,7 @@ unsafe fn switch_and_sum_avx2(
 #[cfg(target_arch = "x86_64")]
 const LANES: usize = 16;
 #[cfg(target_arch = "x86_64")]
-const _: () = assert!(HIDDEN.is_multiple_of(4 * LANES));
+const _: () = assert!(HIDDEN.is_multiple_of(8 * LANES));
 
 /// Reads `LANES` numbers. `at` has to be a multiple of that, and below
 /// `HIDDEN`.
@@ -749,6 +838,31 @@ mod tests {
                 assert_eq!(sum, total);
             }
         }
+    }
+
+    #[test]
+    fn many_rows_at_once_equal_one_by_one() {
+        // `update` and `start_again` both have to end up at `add_up`, which
+        // `walk` checks for this processor. This is the other version.
+        let net = &*NETWORK;
+        let (mut off, mut on) = (Rows::new(), Rows::new());
+        for i in 0..3 {
+            off.push(&net.inputs[i * 100]);
+            on.push(&net.inputs[i * 100 + 50]);
+        }
+        on.push(&net.inputs[700]);
+        let weights = &net.outputs[3][0];
+        let mut plain = net.bias.clone();
+        for row in off.all() {
+            add_row_plain(&mut plain, row, -1);
+        }
+        for row in on.all() {
+            add_row_plain(&mut plain, row, 1);
+        }
+        let (mut sums, mut copy) = (net.bias.clone(), net.bias.clone());
+        let total = switch_many_and_sum(&mut sums, &mut copy, &off, &on, weights);
+        assert!(sums.0 == plain.0 && copy.0 == plain.0);
+        assert_eq!(total, weighted_sum(&plain, weights));
     }
 
     #[test]
