@@ -1025,6 +1025,9 @@ fn alpha_beta(
         depth -= 1;
     }
 
+    if let Some(mv) = first {
+        state.tt.prefetch(board.likely_hash_after(mv));
+    }
     let mut moves = board.legal_moves();
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
@@ -1103,6 +1106,7 @@ fn alpha_beta(
                     continue;
                 }
             }
+            state.tt.prefetch(board.likely_hash_after(mv));
             let may_lose = if quiet {
                 EXCHANGE_QUIET * left * left
             } else {
@@ -1435,6 +1439,7 @@ fn quiescence(
         return state.evaluate(board, ply);
     }
 
+    let in_check = board.in_check();
     // The table is used like in `alpha_beta`.
     let exact = state.limits.exact;
     let key = state.keys[state.root + ply as usize];
@@ -1449,7 +1454,6 @@ fn quiescence(
         return score;
     }
 
-    let in_check = board.in_check();
     let mut moves = if in_check {
         board.legal_moves()
     } else {
@@ -1505,6 +1509,7 @@ fn quiescence(
         } else if is_quiet(mv) {
             state.history.score(board, mv, before, attacked)
         } else {
+            state.tt.prefetch(board.likely_hash_after(mv));
             TACTICAL_BASE + mvv_lva(board, mv) + state.history.capture_score(board, mv) / 4
         };
     }
@@ -1527,7 +1532,6 @@ fn quiescence(
                 continue;
             }
         }
-        state.tt.prefetch(board.likely_hash_after(mv));
         let mut next = board.clone();
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
