@@ -600,7 +600,8 @@ pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> Search
 ///
 /// `earlier` holds the keys of the positions played before this one, to
 /// recognise repetitions. `memory` is what earlier searches found, or an
-/// empty one. `control` is looked at a few times per millisecond. `report` is called after every depth.
+/// empty one. `control` is looked at a few times per millisecond. `report`
+/// is called after every depth.
 pub fn deepen(
     board: &Board,
     earlier: &[u64],
@@ -1628,13 +1629,13 @@ fn drop_moves(
 }
 
 /// A move that neither captures nor promotes. Only these are remembered as
-/// killers and in the history: captures are already ordered well by
-/// MVV-LVA.
+/// killers. Captures have a history of their own, because they are mostly
+/// ordered by what they win.
 fn is_quiet(mv: Move) -> bool {
     !mv.is_capture() && mv.promoted_to().is_none()
 }
 
-// Ordering scores, highest tried first. The bands don't overlap: first
+// Ordering scores, highest tried first. They hardly overlap: first
 // the table's move, then captures and queen promotions, then the killers,
 // then the other quiet moves, then captures that lose material, and
 // underpromotions last.

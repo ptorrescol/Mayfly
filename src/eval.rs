@@ -5,8 +5,8 @@
 //! `eval` command explains, as the network can't say why it likes a position.
 //!
 //! The base is what every piece is worth on its square, early in the game
-//! and late (see `psqt`). The board keeps those sums up to date as pieces
-//! move, so here they only have to be blended.
+//! and late (see `psqt`). Those sums are blended by how much is left on the
+//! board.
 //!
 //! Then there is the pawn structure (see `pawns`), how freely the pieces
 //! can move (see `mobility`), how safe the kings are (see `king`), a few
@@ -136,7 +136,8 @@ pub struct EvalParts {
     pub phase: i32,
 }
 
-/// Works everything out from scratch, which `evaluate` avoids.
+/// Works out every part on its own. Slower than `evaluate`, but for showing
+/// them that doesn't matter.
 pub fn eval_parts(board: &Board) -> EvalParts {
     let mut parts = EvalParts {
         phase: phase(board),

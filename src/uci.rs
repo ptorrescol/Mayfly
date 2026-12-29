@@ -14,8 +14,9 @@
 //! ```
 //!
 //! The GUI sends the whole game again with "position" before every move.
-//! All the engine itself keeps between moves is the transposition table and
-//! what it learnt about quiet moves (see `history`).
+//! All the engine itself keeps between moves is the transposition table,
+//! what it learnt about moves (see `history`) and about the network's errors
+//! (see `correction`).
 //!
 //! The search runs on its own thread. This one only reads commands, so it
 //! can react to "stop" or "isready" while the engine is thinking.

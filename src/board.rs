@@ -55,8 +55,7 @@ pub struct Board {
     colors: [Bitboard; 2],
     /// Square-centric copy of the same information, so "what is on e4?"
     /// is a single array lookup instead of a scan over the bitboards. One
-    /// byte per square, see `code`, because the search copies the board for
-    /// every move.
+    /// byte per square, because the search copies the board for every move.
     mailbox: [Option<Piece>; 64],
     /// The pieces' part of the position's hash, see `zobrist`.
     pieces_key: u64,

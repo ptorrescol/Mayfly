@@ -4,7 +4,7 @@
 //! The quick test runs on every `cargo test`. The deep one takes a while
 //! and is skipped unless asked for:
 //!
-//!     cargo test --release -- --ignored
+//!     cargo test --release --test perft -- --ignored
 
 use mayfly::board::Board;
 use mayfly::perft::perft;

@@ -17,7 +17,7 @@ The margins only cover luck in the games. Mayfly scored about 95% at 1 second an
 The main ideas behind it:
 
 - **Every improvement is measured.** A change that affects how Mayfly plays stays only if it holds up in hundreds or thousands of fast games.
-- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly on about 3 billion positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at.
+- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly. It has been shown about 6 billion positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at.
 - **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
 - **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 

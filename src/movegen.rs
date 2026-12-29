@@ -602,8 +602,7 @@ mod tests {
         b.make_move(mv);
     }
 
-    /// Small move counter for testing this step. Step 4 turns it into
-    /// the proper perft command.
+    /// Small move counter, a simple version of `perft`.
     fn count(b: &Board, depth: u32) -> u64 {
         if depth == 0 {
             return 1;
