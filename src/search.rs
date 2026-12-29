@@ -150,6 +150,7 @@ use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{Before, History, Played};
+use crate::movegen::KingDanger;
 use crate::moves::{MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::{gains, loses_material};
@@ -868,7 +869,15 @@ fn negamax(board: &Board, depth: u32, ply: i32, state: &mut SearchState) -> i32 
     if depth == 0 {
         // Same capture search as alpha-beta uses, with a window that
         // cuts nothing off, so the two searches still agree exactly.
-        return quiescence(board, -INFINITY, INFINITY, ply, None, state);
+        return quiescence(
+            board,
+            &board.king_danger(),
+            -INFINITY,
+            INFINITY,
+            ply,
+            None,
+            state,
+        );
     }
     state.nodes += 1;
     if state.repeats(board, ply) {
@@ -917,13 +926,14 @@ fn alpha_beta(
 
     // Check extension, see the top of the file. Only up to twice the depth
     // of this search, or a long series of checks would never end.
-    let in_check = board.in_check();
+    let danger = &board.king_danger();
+    let in_check = danger.in_check;
     let exact = state.limits.exact;
     if in_check && !exact && whole && ply < 2 * state.root_depth {
         depth += 1;
     }
     if depth <= 0 {
-        return quiescence(board, alpha, beta, ply, None, state);
+        return quiescence(board, danger, alpha, beta, ply, None, state);
     }
     if state.visit() {
         return 0;
@@ -971,7 +981,7 @@ fn alpha_beta(
     // Many positions are settled before the first move is tried. So for now
     // only find out whether there is one, which is much quicker than
     // listing them all.
-    if !board.has_legal_move() {
+    if !board.has_legal_move(danger) {
         return if in_check { -MATE + ply } else { 0 };
     }
     if fifty_moves(board) {
@@ -1009,7 +1019,7 @@ fn alpha_beta(
         && !in_check
         && !is_mate(beta)
         && board.has_pieces(board.side_to_move)
-        && let Some(score) = settle_early(board, depth, beta, ply, estimate, state)
+        && let Some(score) = settle_early(board, danger, depth, beta, ply, estimate, state)
     {
         return score;
     }
@@ -1028,7 +1038,7 @@ fn alpha_beta(
     if let Some(mv) = first {
         state.tt.prefetch(board.likely_hash_after(mv));
     }
-    let mut moves = board.legal_moves();
+    let mut moves = board.legal_moves_in(danger);
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
     let before = state.before(ply);
@@ -1293,6 +1303,7 @@ fn alpha_beta(
 /// everything.
 fn settle_early(
     board: &Board,
+    danger: &KingDanger,
     depth: i32,
     beta: i32,
     ply: i32,
@@ -1309,7 +1320,7 @@ fn settle_early(
 
     // Razoring.
     if depth <= RAZORING_MAX_DEPTH && likely + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
-        let score = quiescence(board, beta - 1, beta, ply, Some(network), state);
+        let score = quiescence(board, danger, beta - 1, beta, ply, Some(network), state);
         if state.stopped || score < beta {
             return Some(score);
         }
@@ -1426,6 +1437,7 @@ static LOGARITHMS: LazyLock<[f32; 256]> =
 /// `network` is what the network says about `board`, if the caller knows.
 fn quiescence(
     board: &Board,
+    danger: &KingDanger,
     mut alpha: i32,
     beta: i32,
     ply: i32,
@@ -1439,7 +1451,7 @@ fn quiescence(
         return state.evaluate(board, ply);
     }
 
-    let in_check = board.in_check();
+    let in_check = danger.in_check;
     // The table is used like in `alpha_beta`.
     let exact = state.limits.exact;
     let key = state.keys[state.root + ply as usize];
@@ -1455,7 +1467,7 @@ fn quiescence(
     }
 
     let mut moves = if in_check {
-        board.legal_moves()
+        board.legal_moves_in(danger)
     } else {
         MoveList::new()
     };
@@ -1493,7 +1505,7 @@ fn quiescence(
             return best;
         }
         alpha = alpha.max(best);
-        moves = board.legal_captures();
+        moves = board.legal_captures(danger);
     }
 
     let first = known.and_then(|entry| entry.best_move);
@@ -1536,7 +1548,15 @@ fn quiescence(
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
         state.played[ply as usize] = Some(Played::new(board, mv));
-        let score = -quiescence(&next, -beta, -alpha, ply + 1, None, state);
+        let score = -quiescence(
+            &next,
+            &next.king_danger(),
+            -beta,
+            -alpha,
+            ply + 1,
+            None,
+            state,
+        );
         if state.stopped {
             return 0;
         }
@@ -1835,7 +1855,15 @@ mod tests {
         let mut memory = Memory::new(1);
         let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
         assert_eq!(
-            quiescence(&quiet, -INFINITY, INFINITY, 0, None, &mut state),
+            quiescence(
+                &quiet,
+                &quiet.king_danger(),
+                -INFINITY,
+                INFINITY,
+                0,
+                None,
+                &mut state
+            ),
             evaluate(&quiet)
         );
         assert_eq!(state.nodes, 1);
@@ -1844,7 +1872,15 @@ mod tests {
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
         let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
-        let q = quiescence(&b, -INFINITY, INFINITY, 0, None, &mut state);
+        let q = quiescence(
+            &b,
+            &b.king_danger(),
+            -INFINITY,
+            INFINITY,
+            0,
+            None,
+            &mut state,
+        );
         assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
     }
 

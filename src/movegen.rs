@@ -18,7 +18,8 @@
 //! Perft proves it right.
 
 use crate::attacks::{
-    bishop_attacks, king_attacks, knight_attacks, pawn_attacks, queen_attacks, rook_attacks,
+    between, bishop_attacks, king_attacks, knight_attacks, line_through, pawn_attacks,
+    queen_attacks, rook_attacks,
 };
 use crate::bitboard::Bitboard;
 use crate::board::{Board, CastlingRights};
@@ -147,21 +148,25 @@ impl Board {
 
     /// All legal moves in this position.
     pub fn legal_moves(&self) -> MoveList {
-        self.generate::<false>()
+        self.legal_moves_in(&self.king_danger())
+    }
+
+    /// The same, for when `danger` is known already.
+    pub fn legal_moves_in(&self, danger: &KingDanger) -> MoveList {
+        self.generate::<false>(danger)
     }
 
     /// Legal captures and queen promotions: the moves that change the
     /// material balance, which is what quiescence search looks at.
     /// Underpromotions are left out; they almost never beat a queen.
-    pub fn legal_captures(&self) -> MoveList {
-        self.generate::<true>()
+    pub fn legal_captures(&self, danger: &KingDanger) -> MoveList {
+        self.generate::<true>(danger)
     }
 
     /// Whether there is any legal move, so whether it isn't mate or
     /// stalemate. Nearly always one piece is enough to know.
-    pub fn has_legal_move(&self) -> bool {
+    pub fn has_legal_move(&self, danger: &KingDanger) -> bool {
         let us = self.side_to_move;
-        let danger = self.king_danger();
         if !danger.in_check {
             let free = self.color(us) & !danger.pins.pieces;
             let pawns = free & self.kind(PieceKind::Pawn);
@@ -177,22 +182,21 @@ impl Board {
                 return true;
             }
         }
-        !self.legal_moves().is_empty()
+        !self.legal_moves_in(danger).is_empty()
     }
 
     /// The legal moves, or with `CAPTURES` only the ones described at
     /// `legal_captures`.
-    fn generate<const CAPTURES: bool>(&self) -> MoveList {
+    fn generate<const CAPTURES: bool>(&self, danger: &KingDanger) -> MoveList {
         let mut moves = MoveList::new();
         let us = self.side_to_move;
         let own = self.color(us);
         let enemy = self.color(us.flip());
         let occupied = self.occupied();
-        let danger = self.king_danger();
         let wanted = if CAPTURES { enemy } else { !own };
         let targets = wanted & danger.answers;
 
-        self.pawn_moves::<CAPTURES>(&mut moves, &danger);
+        self.pawn_moves::<CAPTURES>(&mut moves, danger);
 
         let mut add = |from: Square, to: Bitboard| {
             for to in to {
@@ -272,7 +276,10 @@ impl Board {
         steps
     }
 
-    fn king_danger(&self) -> KingDanger {
+    /// What threatens the king of the side to move. All the functions that
+    /// look for moves need it, so the search works it out once and hands it
+    /// to them.
+    pub fn king_danger(&self) -> KingDanger {
         let us = self.side_to_move;
         let them = us.flip();
         let king = self.king_square(us);
@@ -299,7 +306,7 @@ impl Board {
             if shields.is_empty() {
                 danger.check(line);
             } else if shields.count() == 1 && !(shields & self.color(us)).is_empty() {
-                danger.pins.add(shields, line);
+                danger.pins.pieces |= shields;
             }
         });
         danger
@@ -319,8 +326,7 @@ impl Board {
         ] {
             let sliders = self.pieces(by, kind) | queens;
             for slider in attacks(king, Bitboard::EMPTY) & sliders {
-                let between = attacks(king, slider.into()) & attacks(slider, king.into());
-                f(slider, between);
+                f(slider, between(king, slider));
             }
         }
     }
@@ -347,7 +353,7 @@ impl Board {
         self.for_each_line(king, us, |_, between| {
             let shields = between & occupied;
             if shields.count() == 1 && !(shields & self.color(us)).is_empty() {
-                squares.shields.add(shields, between);
+                squares.shields.pieces |= shields;
             }
         });
         squares
@@ -506,9 +512,9 @@ impl Board {
 }
 
 /// What the other pieces have to know about their king.
-struct KingDanger {
+pub struct KingDanger {
     king: Square,
-    in_check: bool,
+    pub in_check: bool,
     /// Where a piece can go to end the check: onto the piece that gives it
     /// or in between. Every square when there is none, and no square
     /// against two checks at once.
@@ -524,39 +530,29 @@ impl KingDanger {
     }
 }
 
-/// Pieces that shield a king from a slider, and the squares they can go to
-/// without opening the line.
+/// Pieces that shield a king from a slider. They can only move along the
+/// line without opening it.
 struct Pins {
+    king: Square,
     pieces: Bitboard,
-    /// At most eight, one for each direction. Unused ones hold the king.
-    lines: [(Square, Bitboard); 8],
-    count: usize,
 }
 
 impl Pins {
     fn new(king: Square) -> Pins {
         Pins {
+            king,
             pieces: Bitboard::EMPTY,
-            lines: [(king, Bitboard::EMPTY); 8],
-            count: 0,
         }
-    }
-
-    /// `piece` is the set with just that piece.
-    fn add(&mut self, piece: Bitboard, line: Bitboard) {
-        self.pieces |= piece;
-        self.lines[self.count] = (piece.lsb().unwrap(), line);
-        self.count += 1;
     }
 
     /// The squares left to the piece on `sq`: all of them if it isn't one
     /// of the shields.
     fn line_of(&self, sq: Square) -> Bitboard {
-        if !self.pieces.contains(sq) {
-            return Bitboard::FULL;
+        if self.pieces.contains(sq) {
+            line_through(self.king, sq)
+        } else {
+            Bitboard::FULL
         }
-        let pin = self.lines.iter().find(|pin| pin.0 == sq);
-        pin.expect("every pinned piece has a line").1
     }
 }
 
@@ -656,7 +652,12 @@ mod tests {
     fn shortcuts_agree_with_the_full_list() {
         fn walk(b: &Board, depth: u32) {
             let all = b.legal_moves();
-            assert_eq!(b.has_legal_move(), !all.is_empty(), "{}", b.to_fen());
+            assert_eq!(
+                b.has_legal_move(&b.king_danger()),
+                !all.is_empty(),
+                "{}",
+                b.to_fen()
+            );
             let squares = b.check_squares();
             for &mv in &all {
                 if !mv.is_capture() && mv.promoted_to().is_none() {
@@ -672,7 +673,9 @@ mod tests {
                 None => mv.is_capture(),
             });
             assert!(
-                b.legal_captures().iter().eq(captures.iter()),
+                b.legal_captures(&b.king_danger())
+                    .iter()
+                    .eq(captures.iter()),
                 "{}",
                 b.to_fen()
             );
@@ -856,16 +859,21 @@ mod tests {
 
     #[test]
     fn legal_captures() {
-        assert_eq!(Board::startpos().legal_captures().len(), 0);
+        assert_eq!(
+            Board::startpos()
+                .legal_captures(&Board::startpos().king_danger())
+                .len(),
+            0
+        );
         // Kiwipete has 8 captures at the root.
         let kiwi = board("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
-        assert_eq!(kiwi.legal_captures().len(), 8);
+        assert_eq!(kiwi.legal_captures(&kiwi.king_danger()).len(), 8);
         // Pawn on b7 can push to b8 or take on a8 or c8. Only the queen
         // promotions are kept: b8q, bxa8q, bxc8q. Plus Rxa8 (the rook on
         // a1 sees a8 up the open file).
         let promo = board("r1n1k3/1P6/8/8/8/8/8/R3K3 w - - 0 1");
         let mut found: Vec<String> = promo
-            .legal_captures()
+            .legal_captures(&promo.king_danger())
             .iter()
             .map(|m| m.to_string())
             .collect();

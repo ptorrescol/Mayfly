@@ -114,6 +114,53 @@ pub fn init() {
     sliders();
 }
 
+/// The squares strictly between two squares, if they are on one rank, file
+/// or diagonal. Otherwise none.
+pub fn between(a: Square, b: Square) -> Bitboard {
+    LINES[a.index()][b.index()].0
+}
+
+/// The whole rank, file or diagonal through two squares, from edge to edge.
+/// None if they aren't on one.
+pub fn line_through(a: Square, b: Square) -> Bitboard {
+    LINES[a.index()][b.index()].1
+}
+
+/// Both of the above for every pair of squares.
+static LINES: [[(Bitboard, Bitboard); 64]; 64] = {
+    let mut table = [[(Bitboard::EMPTY, Bitboard::EMPTY); 64]; 64];
+    let mut from = 0;
+    while from < 64 {
+        let mut dir = 0;
+        while dir < 8 {
+            let (df, dr) = KING_DELTAS[dir];
+            let line = ray(from, df, dr) | ray(from, -df, -dr) | 1 << from;
+            let (mut f, mut r) = ((from % 8) as i8 + df, (from / 8) as i8 + dr);
+            let mut between = 0;
+            while f >= 0 && f < 8 && r >= 0 && r < 8 {
+                let to = (r * 8 + f) as usize;
+                table[from][to] = (Bitboard(between), Bitboard(line));
+                between |= 1 << to;
+                (f, r) = (f + df, r + dr);
+            }
+            dir += 1;
+        }
+        from += 1;
+    }
+    table
+};
+
+/// All squares in one direction from `from`.
+const fn ray(from: usize, df: i8, dr: i8) -> u64 {
+    let (mut f, mut r) = ((from % 8) as i8 + df, (from / 8) as i8 + dr);
+    let mut squares = 0;
+    while f >= 0 && f < 8 && r >= 0 && r < 8 {
+        squares |= 1 << (r * 8 + f);
+        (f, r) = (f + df, r + dr);
+    }
+    squares
+}
+
 // ---------------------------------------------------------------------
 // Magic bitboard internals
 // ---------------------------------------------------------------------
