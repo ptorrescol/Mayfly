@@ -33,6 +33,8 @@ pub enum FenError {
     BadPiece(char),
     PawnOnBackRank,
     BadKingCount,
+    TooManyPieces,
+    KingCanBeTaken,
     BadSideToMove(String),
     BadCastling(String),
     BadEnPassant(String),
@@ -48,6 +50,8 @@ impl fmt::Display for FenError {
             FenError::BadPiece(c) => write!(f, "unknown piece letter '{c}'"),
             FenError::PawnOnBackRank => write!(f, "pawn on the first or last rank"),
             FenError::BadKingCount => write!(f, "each side needs exactly one king"),
+            FenError::TooManyPieces => write!(f, "a side has more than 16 pieces"),
+            FenError::KingCanBeTaken => write!(f, "the side to move could take the king"),
             FenError::BadSideToMove(s) => write!(f, "side to move must be 'w' or 'b', got '{s}'"),
             FenError::BadCastling(s) => write!(f, "bad castling field '{s}'"),
             FenError::BadEnPassant(s) => write!(f, "bad en passant square '{s}'"),
@@ -75,7 +79,13 @@ impl Board {
         };
 
         board.castling = parse_castling(fields[2])?;
-        board.en_passant = parse_en_passant(fields[3], board.side_to_move)?;
+        board.en_passant = parse_en_passant(fields[3], &board)?;
+
+        // Then it would really be the other side's turn.
+        let us = board.side_to_move;
+        if board.is_attacked(board.king_square(us.flip()), us) {
+            return Err(FenError::KingCanBeTaken);
+        }
 
         let counter = |s: &str| {
             s.parse::<u32>()
@@ -168,6 +178,9 @@ fn parse_placement(board: &mut Board, field: &str) -> Result<(), FenError> {
         if board.pieces(color, PieceKind::King).count() != 1 {
             return Err(FenError::BadKingCount);
         }
+        if board.color(color).count() > 16 {
+            return Err(FenError::TooManyPieces);
+        }
     }
     Ok(())
 }
@@ -193,21 +206,28 @@ fn parse_castling(field: &str) -> Result<CastlingRights, FenError> {
     Ok(CastlingRights(rights))
 }
 
-fn parse_en_passant(field: &str, side_to_move: Color) -> Result<Option<Square>, FenError> {
+fn parse_en_passant(field: &str, board: &Board) -> Result<Option<Square>, FenError> {
     if field == "-" {
         return Ok(None);
     }
     let sq = Square::parse(field).ok_or_else(|| FenError::BadEnPassant(field.to_string()))?;
     // If white is to move, black just double-pushed, so the target is on
     // rank 6. And the other way round.
-    let expected_rank = match side_to_move {
-        Color::White => 5,
-        Color::Black => 2,
+    let us = board.side_to_move;
+    let (expected_rank, from_rank, pawn_rank) = match us {
+        Color::White => (5, 6, 4),
+        Color::Black => (2, 1, 3),
     };
     if sq.rank() != expected_rank {
         return Err(FenError::BadEnPassant(field.to_string()));
     }
-    Ok(Some(sq))
+    // Without the pawn that just moved there is nothing to take. Some
+    // programs get this wrong, so ignore the square then.
+    let on = |rank| board.piece_on(Square::from_coords(sq.file(), rank));
+    let pawn = Piece::new(us.flip(), PieceKind::Pawn);
+    let possible =
+        on(from_rank).is_none() && on(expected_rank).is_none() && on(pawn_rank) == Some(pawn);
+    Ok(possible.then_some(sq))
 }
 
 #[cfg(test)]
@@ -263,6 +283,29 @@ mod tests {
         assert_eq!(b.side_to_move, Color::Black);
         assert_eq!(b.halfmove_clock, 0);
         assert_eq!(b.fullmove_number, 1);
+    }
+
+    #[test]
+    fn rejects_impossible_positions() {
+        let error = |fen| Board::from_fen(fen).unwrap_err();
+        for fen in [
+            "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1",
+            "8/8/8/3kK3/8/8/8/8 w - - 0 1",
+        ] {
+            assert_eq!(error(fen), FenError::KingCanBeTaken);
+        }
+        let crowd = "4k3/8/8/8/NNNNNNNN/8/PPPPPPPP/4K3 w - - 0 1";
+        assert_eq!(error(crowd), FenError::TooManyPieces);
+    }
+
+    #[test]
+    fn en_passant_needs_a_pawn_to_take() {
+        let square = |fen| Board::from_fen(fen).unwrap().en_passant;
+        assert_eq!(square("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"), Some(sq("d6")));
+        assert_eq!(square("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1"), None);
+        assert_eq!(square("4k3/8/8/3PP3/8/8/8/4K3 w - d6 0 1"), None);
+        assert_eq!(square("4k3/8/3n4/3pP3/8/8/8/4K3 w - d6 0 1"), None);
+        assert_eq!(square("4k3/3n4/8/3pP3/8/8/8/4K3 w - d6 0 1"), None);
     }
 
     #[test]

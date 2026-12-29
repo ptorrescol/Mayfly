@@ -344,6 +344,6 @@ pub mod tests {
         assert!(white == 0 && black > 0);
         // The other side still has a pawn, or there is nothing to mate with.
         assert_eq!(bonus("k7/p7/8/8/3K4/8/8/7R w - - 0 1"), [0, 0]);
-        assert_eq!(bonus("k7/8/8/8/3K4/8/P7/7B w - - 0 1"), [0, 0]);
+        assert_eq!(bonus("k7/8/8/8/3K4/8/P7/6B1 w - - 0 1"), [0, 0]);
     }
 }
