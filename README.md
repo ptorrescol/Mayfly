@@ -17,7 +17,7 @@ The margins only cover luck in the games. Mayfly scored about 95% at 1 second an
 The main ideas behind it:
 
 - **Every improvement is measured.** A change that affects how Mayfly plays stays only if it holds up in hundreds or thousands of fast games.
-- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly on 667 million positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at.
+- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly on about 3 billion positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at.
 - **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
 - **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 
@@ -77,6 +77,8 @@ The last step gained so little that a larger one wasn't tried. Training the larg
 
 At first that made Mayfly weaker, although the network did better on positions kept aside to check it. Those came from the same games as the training positions, so it had learned them partly by heart. With 667 million positions from eight times as many games of the same sources, and a check on games no network had seen, its error there was 13% lower than the first network's. It saw 3 billion positions in training.
 
+**The third network is the second one, trained further on more varied positions.** The second network had seen its 667 million positions four or five times each, and training on them again changed nothing. So it went on with another 3 billion. A fifth were old ones, and the rest came from 62 other public files and were shown only once. Many of these are closer to what a search looks at: positions after the second-best move, and games from unusual starting positions. Its size and speed stayed the same.
+
 ### What each step was worth
 
 Each change was tested in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
@@ -102,6 +104,7 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Looking deeper when only one move is good | +16 ± 12 |
 | Smarter search: better move order, less work on unpromising moves, better capture search | +285 ± 23 |
 | Network that knows where the kings are | +18 ± 15 |
+| Network trained on more varied positions | +16 ± 8 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
@@ -223,7 +226,7 @@ GitHub runs the tests on every push. The scripts for matches, tuning, training a
 
 ## Credits
 
-The network contains information from [T60T70wIsRightFarseer](https://huggingface.co/datasets/official-stockfish/master-binpacks), which is made available under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/). The rest of its training data comes from the [Lichess position evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations), which are in the public domain (CC0).
+The network contains information from the [training data of the Stockfish project](https://huggingface.co/datasets/official-stockfish/master-binpacks), which is made available under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/). It also learned from the Leela Chess Zero positions prepared by [linrock](https://huggingface.co/linrock) (test77 to test80), and from the [Lichess position evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations), which are in the public domain (CC0).
 
 ## License
 
