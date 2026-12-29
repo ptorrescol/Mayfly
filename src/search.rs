@@ -149,7 +149,7 @@ use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
-use crate::history::{Before, History, Played};
+use crate::history::{Before, Here, History, Played};
 use crate::movegen::KingDanger;
 use crate::moves::{MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
@@ -1043,12 +1043,13 @@ fn alpha_beta(
     let killers = state.killers[ply_index];
     let before = state.before(ply);
     let attacked = board.attacked_by(board.side_to_move.flip());
+    let here = state.history.here(board, before, attacked);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
         scores[i] = if first == Some(mv) {
             TABLE_MOVE
         } else {
-            order_score(board, mv, killers, state.history, before, attacked)
+            order_score(board, mv, killers, state.history, &here)
         };
     }
 
@@ -1514,12 +1515,13 @@ fn quiescence(
     } else {
         Bitboard::EMPTY
     };
+    let here = state.history.here(board, before, attacked);
     let mut scores = [0; MAX_MOVES];
     for (i, &mv) in moves.iter().enumerate() {
         scores[i] = if first == Some(mv) {
             TABLE_MOVE
         } else if is_quiet(mv) {
-            state.history.score(board, mv, before, attacked)
+            here.score(board, mv)
         } else {
             state.tt.prefetch(board.likely_hash_after(mv));
             TACTICAL_BASE + mvv_lva(board, mv) + state.history.capture_score(board, mv) / 4
@@ -1661,8 +1663,7 @@ fn order_score(
     mv: Move,
     killers: [Option<Move>; 2],
     history: &History,
-    before: Before,
-    attacked: Bitboard,
+    here: &Here,
 ) -> i32 {
     match mv.promoted_to() {
         // Promoting to a rook or bishop is almost never better than
@@ -1687,7 +1688,7 @@ fn order_score(
     } else if killers[1] == Some(mv) {
         KILLER_2
     } else {
-        history.score(board, mv, before, attacked)
+        here.score(board, mv)
     }
 }
 
@@ -2151,9 +2152,10 @@ mod tests {
         let b = Board::from_fen("4k3/8/8/1n1q4/2P5/8/3R4/4K3 w - - 0 1").unwrap();
         let history = History::new();
         let mut moves = b.legal_moves();
+        let here = history.here(&b, [None; 2], Bitboard::EMPTY);
         let mut scores = [0; MAX_MOVES];
         for (i, &mv) in moves.iter().enumerate() {
-            scores[i] = order_score(&b, mv, [None; 2], &history, [None; 2], Bitboard::EMPTY);
+            scores[i] = order_score(&b, mv, [None; 2], &history, &here);
         }
         let order: Vec<String> = (0..moves.len())
             .map(|i| pick_best(&mut moves, &mut scores, i).to_string())
@@ -2166,16 +2168,8 @@ mod tests {
         // The pawn on d5 is protected, the one on a2 isn't.
         let b = Board::from_fen("4k3/8/4p3/3p4/8/8/p2Q4/4K3 w - - 0 1").unwrap();
         let history = History::new();
-        let score = |mv| {
-            order_score(
-                &b,
-                b.parse_move(mv).unwrap(),
-                [None; 2],
-                &history,
-                [None; 2],
-                Bitboard::EMPTY,
-            )
-        };
+        let here = history.here(&b, [None; 2], Bitboard::EMPTY);
+        let score = |mv| order_score(&b, b.parse_move(mv).unwrap(), [None; 2], &history, &here);
         assert!(score("d2a2") > score("d2d3"));
         assert!(score("d2d5") < score("d2d3"));
     }

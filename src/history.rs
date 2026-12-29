@@ -84,6 +84,27 @@ pub struct History {
     captures: Vec<[i16; 6]>,
 }
 
+/// The part of the history that matters in one position. Finding it takes
+/// time, so that is done once for all the moves.
+pub struct Here<'a> {
+    alone: &'a [[[i16; 64]; 64]; 4],
+    after: [&'a [i16; PLAYED]; 2],
+    attacked: Bitboard,
+}
+
+/// Stands in when there is no earlier move.
+static NOTHING: [i16; PLAYED] = [0; PLAYED];
+
+impl Here<'_> {
+    /// How well the quiet move `mv` has done so far. Above zero is good,
+    /// below zero is bad.
+    pub fn score(&self, board: &Board, mv: Move) -> i32 {
+        let played = Played::new(board, mv).index();
+        let alone = self.alone[danger(mv, self.attacked)][mv.from().index()][mv.to().index()];
+        alone as i32 + self.after[0][played] as i32 + self.after[1][played] as i32
+    }
+}
+
 impl Default for History {
     fn default() -> History {
         History::new()
@@ -104,17 +125,22 @@ impl History {
         *self = History::new();
     }
 
-    /// How well the quiet move `mv` has done so far. Above zero is good,
-    /// below zero is bad. `attacked` holds the squares the opponent attacks.
-    pub fn score(&self, board: &Board, mv: Move, before: Before, attacked: Bitboard) -> i32 {
-        let played = Played::new(board, mv).index();
-        let side = board.side_to_move.index();
-        let danger = danger(mv, attacked);
-        let mut score = self.alone[side][danger][mv.from().index()][mv.to().index()] as i32;
-        for earlier in before.into_iter().flatten() {
-            score += self.after[earlier.index()][played] as i32;
+    /// The scores that count in the position `board`. `attacked` holds the
+    /// squares the opponent attacks.
+    pub fn here(&self, board: &Board, before: Before, attacked: Bitboard) -> Here<'_> {
+        Here {
+            alone: &self.alone[board.side_to_move.index()],
+            after: before.map(|earlier| match earlier {
+                Some(earlier) => &self.after[earlier.index()],
+                None => &NOTHING,
+            }),
+            attacked,
         }
-        score
+    }
+
+    /// The same for a single move.
+    pub fn score(&self, board: &Board, mv: Move, before: Before, attacked: Bitboard) -> i32 {
+        self.here(board, before, attacked).score(board, mv)
     }
 
     /// The quiet move `mv` caused a cutoff with `depth` plies left to
