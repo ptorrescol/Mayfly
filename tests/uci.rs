@@ -47,6 +47,10 @@ impl Engine {
         writeln!(self.stdin, "{command}").expect("the engine is gone");
     }
 
+    fn send_bytes(&mut self, bytes: &[u8]) {
+        self.stdin.write_all(bytes).expect("the engine is gone");
+    }
+
     /// Waits for a line starting with `start` and returns the rest of it.
     fn wait_for(&self, start: &str) -> String {
         loop {
@@ -88,6 +92,14 @@ impl Drop for Engine {
         self.child.kill().ok();
         self.child.wait().ok();
     }
+}
+
+#[test]
+fn survives_strange_characters() {
+    let mut engine = Engine::ours();
+    engine.send_bytes(b"setoption name BookFile value Espa\xf1a.bin\n");
+    engine.send("isready");
+    engine.wait_for("readyok");
 }
 
 #[test]

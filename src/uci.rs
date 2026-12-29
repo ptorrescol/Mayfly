@@ -74,8 +74,11 @@ pub fn run() {
     let mut running: Option<Search> = None;
     let mut book = Book::built_in();
     let mut use_book = true;
-    for line in io::stdin().lock().lines() {
+    for line in io::stdin().lock().split(b'\n') {
         let Ok(line) = line else { break };
+        // Paths can come in any encoding. That's no reason to stop.
+        let line = String::from_utf8_lossy(&line);
+        let line = line.as_ref();
         // The GUI's clock is already running, so ours starts here too.
         let received = Instant::now();
         let words: Vec<&str> = line.split_whitespace().collect();
