@@ -173,7 +173,7 @@ impl History {
         }
     }
 
-    /// Nothing worked against the move `last`, which came after `before`.
+    /// Nothing worked against the quiet move `last`, which came after `before`.
     pub fn praise(&mut self, last: Played, before: Before, depth: i32) {
         for earlier in before.into_iter().flatten() {
             adjust(

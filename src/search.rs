@@ -414,6 +414,8 @@ struct SearchState<'a> {
     /// The move played at each ply of the line being searched, None for a
     /// pass.
     played: [Option<Played>; PLAYED_SIZE],
+    /// Whether that move was quiet.
+    quiet: [bool; PLAYED_SIZE],
     tt: &'a mut TranspositionTable,
     limits: Limits,
     control: &'a Control,
@@ -469,6 +471,7 @@ impl<'a> SearchState<'a> {
             correction: &mut memory.correction,
             excluded: None,
             played: [None; PLAYED_SIZE],
+            quiet: [false; PLAYED_SIZE],
             tt: &mut memory.table,
             limits,
             control,
@@ -788,6 +791,7 @@ fn search_root_moves(
         next.make_move(mv);
         state.accumulators.make_move(0, board, mv);
         state.played[0] = Some(Played::new(board, mv));
+        state.quiet[0] = is_quiet(mv);
         // After the first move, ask only whether this one is better, and
         // if it comes late, start with a less deep search. See principal
         // variation search and late move reductions at the top of the file.
@@ -1178,6 +1182,7 @@ fn alpha_beta(
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
         state.played[ply as usize] = Some(Played::new(board, mv));
+        state.quiet[ply as usize] = quiet;
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
@@ -1275,10 +1280,13 @@ fn alpha_beta(
             .history
             .record_captures(board, good, &failed_captures, depth);
     }
-    // Nothing works here, so the move that led here was a good one.
+    // Nothing works here, so the move that led here was a good one. Only
+    // quiet moves are judged by these scores.
     if best <= old_alpha && whole && !exact {
         let [last, _] = before;
-        if let Some(last) = last {
+        if let Some(last) = last
+            && state.quiet[ply as usize - 1]
+        {
             state.history.praise(last, state.before(ply - 1), depth);
         }
     }
