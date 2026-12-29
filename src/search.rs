@@ -773,6 +773,7 @@ fn search_root_moves(
 ) -> (Option<RootBest>, i32) {
     state.nodes += 1;
     let in_check = board.in_check();
+    state.cutoffs[2] = 0;
     let mut best = None;
     let mut top = -INFINITY;
     for (i, &index) in order.iter().enumerate() {
