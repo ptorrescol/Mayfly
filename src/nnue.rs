@@ -622,10 +622,12 @@ unsafe fn add_row_avx2(sums: &mut Row, row: &Row, sign: i16) {
 #[target_feature(enable = "avx2")]
 unsafe fn weighted_sum_avx2(sums: &Row, weights: &Row) -> i32 {
     let mut totals = [_mm256_setzero_si256(); 4];
-    for at in (0..HIDDEN).step_by(LANES) {
-        let (sum, weight) = unsafe { (load(sums, at), load(weights, at)) };
-        let total = &mut totals[at / LANES % 4];
-        *total = _mm256_add_epi32(*total, product(sum, weight));
+    for block in 0..HIDDEN / (4 * LANES) {
+        for (i, total) in totals.iter_mut().enumerate() {
+            let at = (4 * block + i) * LANES;
+            let (sum, weight) = unsafe { (load(sums, at), load(weights, at)) };
+            *total = _mm256_add_epi32(*total, product(sum, weight));
+        }
     }
     add_lanes(totals)
 }
@@ -644,12 +646,14 @@ unsafe fn switch_and_sum_avx2(
     macro_rules! switch_and_sum {
         ($($switch:ident $row:ident),*) => {{
             let mut totals = [_mm256_setzero_si256(); 4];
-            for at in (0..HIDDEN).step_by(LANES) {
-                let (sum, weight) = unsafe { (load(before, at), load(weights, at)) };
-                $(let sum = $switch(sum, unsafe { load($row, at) });)*
-                unsafe { _mm256_store_si256(after.0.as_mut_ptr().add(at).cast(), sum) };
-                let total = &mut totals[at / LANES % 4];
-                *total = _mm256_add_epi32(*total, product(sum, weight));
+            for block in 0..HIDDEN / (4 * LANES) {
+                for (i, total) in totals.iter_mut().enumerate() {
+                    let at = (4 * block + i) * LANES;
+                    let (sum, weight) = unsafe { (load(before, at), load(weights, at)) };
+                    $(let sum = $switch(sum, unsafe { load($row, at) });)*
+                    unsafe { _mm256_store_si256(after.0.as_mut_ptr().add(at).cast(), sum) };
+                    *total = _mm256_add_epi32(*total, product(sum, weight));
+                }
             }
             add_lanes(totals)
         }};
