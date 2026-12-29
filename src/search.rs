@@ -629,6 +629,11 @@ pub fn deepen(
     let mut best = RootBest { index, score: 0 };
     let mut finished = 0;
     state.root_nodes = vec![0; moves.len()];
+    // So that the positions two plies later know whether they are improving.
+    if !board.in_check() {
+        let network = state.evaluate(board, 0);
+        state.evals[0] = Some(network + state.correction.get(board, None));
+    }
     let mut stable_depths = 0;
     let mut always_best = true;
     let mut depth_start = Duration::ZERO;
