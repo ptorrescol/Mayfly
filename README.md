@@ -12,7 +12,7 @@ Its strength against three engines from the CCRL Blitz rating list:
 | 1 minute | 3296 ± 91 | 180 |
 | 10 minutes | 3374 ± 246 | 35 |
 
-The margins only cover luck in the games. Mayfly scored about 95% at 1 second and at 1 minute, so those ratings are rough. The 10-minute games were played by an earlier version.
+The margins only cover luck in the games. Mayfly scored about 95% at 1 second and at 1 minute, so those ratings are rough. They were measured with version 1.0.0, and the 10-minute games with an even earlier one. Versions after 1.0.0 are stronger, but not rated yet.
 
 The main ideas behind it:
 
@@ -105,10 +105,11 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Smarter search: better move order, less work on unpromising moves, better capture search | +285 ± 23 |
 | Network that knows where the kings are | +18 ± 15 |
 | Network trained on more varied positions | +16 ± 8 |
+| Faster code, second round | +41 ± 11 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
-The faster code gives exactly the same answers, but looks at almost twice as many positions per second. It played 1,000 games against the version before it.
+The faster code gives exactly the same answers, but looks at almost twice as many positions per second. It played 1,000 games against the version before it. The second round also plays the same moves. It looks at about 15% more positions per second, and played 2,000 games.
 
 The smarter search is a group of changes, tested together in 1,000 games against version 1.0.0. It looks at fewer positions per second, but looks further ahead in the same time: on average to depth 11 instead of 8.
 
@@ -118,7 +119,7 @@ Some ideas didn't make it because they gave no gain: counting attackers near the
 
 Mayfly has no board of its own. To play against it, you need a chess program that supports UCI engines, such as Cute Chess, Arena or En Croissant.
 
-There is a Windows version on the [releases page](https://github.com/ptorrescol/Mayfly/releases). Download the file and add it to that program. On other systems, [build it yourself](#building-it).
+There are two Windows versions on the [releases page](https://github.com/ptorrescol/Mayfly/releases). Take the first one, `windows-x64`. If it doesn't start, your processor is probably from before about 2013. Then take `windows-x64-older-pcs`, which plays the same but is a little slower. Add the file to that program. On other systems, [build it yourself](#building-it).
 
 These are the settings you can change there:
 
@@ -191,6 +192,8 @@ cargo build --release
 ```
 
 The engine is then `target/release/mayfly` (`mayfly.exe` on Windows).
+
+The downloads are a little faster than that, with the same moves. They are built twice: the first version counts which parts of the program run most, and the compiler uses that for the second. `.github/build-release.sh` does it, and needs `rustup component add llvm-tools`.
 
 ### Using it by hand
 
