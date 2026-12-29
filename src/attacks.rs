@@ -15,11 +15,9 @@
 //!    blocker pattern that leads to different attacks.
 //! 3. That index points into a precomputed table of attack sets.
 //!
-//! The magic numbers are found once at startup by trying random
-//! candidates until one works for each square, which takes a few
-//! milliseconds.
-
-use std::sync::OnceLock;
+//! The magic numbers were found by trying random candidates until one
+//! worked for each square. The compiler fills in the tables with them, so
+//! they are part of the program.
 
 use crate::bitboard::Bitboard;
 use crate::types::{Color, Square};
@@ -95,23 +93,15 @@ pub fn pawn_attacks(color: Color, sq: Square) -> Bitboard {
 }
 
 pub fn bishop_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
-    let t = sliders();
-    t.table[t.bishop[sq.index()].index(occupied.0)]
+    SLIDERS.table[SLIDERS.bishop[sq.index()].index(occupied.0)]
 }
 
 pub fn rook_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
-    let t = sliders();
-    t.table[t.rook[sq.index()].index(occupied.0)]
+    SLIDERS.table[SLIDERS.rook[sq.index()].index(occupied.0)]
 }
 
 pub fn queen_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
     bishop_attacks(sq, occupied) | rook_attacks(sq, occupied)
-}
-
-/// Builds the slider tables now instead of on first use, so the delay
-/// does not land in the middle of a search.
-pub fn init() {
-    sliders();
 }
 
 /// The squares strictly between two squares, if they are on one rank, file
@@ -165,172 +155,172 @@ const fn ray(from: usize, df: i8, dr: i8) -> u64 {
 // Magic bitboard internals
 // ---------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
 struct Magic {
     mask: u64,
     magic: u64,
     shift: u32,
-    offset: usize,
+    offset: u32,
 }
 
 impl Magic {
     #[inline]
-    fn index(&self, occupied: u64) -> usize {
+    const fn index(&self, occupied: u64) -> usize {
         let key = (occupied & self.mask).wrapping_mul(self.magic) >> self.shift;
-        self.offset + key as usize
+        self.offset as usize + key as usize
     }
 }
 
 struct SliderTables {
-    bishop: Vec<Magic>,
-    rook: Vec<Magic>,
+    bishop: [Magic; 64],
+    rook: [Magic; 64],
     /// Attack sets for every square and blocker pattern, both piece
     /// types, back to back. Each Magic knows where its slice starts.
-    table: Vec<Bitboard>,
+    table: [Bitboard; TABLE_SIZE],
 }
 
-static SLIDERS: OnceLock<SliderTables> = OnceLock::new();
+/// 2^n for every square, where n is how many squares are in its mask.
+const TABLE_SIZE: usize = 5_248 + 102_400;
 
-#[inline]
-fn sliders() -> &'static SliderTables {
-    SLIDERS.get_or_init(SliderTables::build)
-}
-
-impl SliderTables {
-    fn build() -> SliderTables {
-        // Fixed seed, so the engine finds the same magics every run.
-        let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
-        let mut table = Vec::new();
-        let bishop = (0..64)
-            .map(|sq| find_magic(sq, &BISHOP_DIRS, &mut rng, &mut table))
-            .collect();
-        let rook = (0..64)
-            .map(|sq| find_magic(sq, &ROOK_DIRS, &mut rng, &mut table))
-            .collect();
-        SliderTables {
-            bishop,
-            rook,
-            table,
-        }
+/// Filled in by the compiler, so it's ready when the program starts.
+#[allow(long_running_const_eval)]
+static SLIDERS: SliderTables = {
+    let mut table = [Bitboard::EMPTY; TABLE_SIZE];
+    let bishop = fill(&mut table, 0, &BISHOP_DIRS, &BISHOP_MAGICS);
+    let rook = fill(&mut table, 5_248, &ROOK_DIRS, &ROOK_MAGICS);
+    SliderTables {
+        bishop,
+        rook,
+        table,
     }
+};
+
+/// Fills in the attack sets of one piece type, from `offset` on.
+const fn fill(
+    table: &mut [Bitboard; TABLE_SIZE],
+    mut offset: usize,
+    dirs: &[(i8, i8); 4],
+    magics: &[u64; 64],
+) -> [Magic; 64] {
+    let empty = Magic {
+        mask: 0,
+        magic: 0,
+        shift: 0,
+        offset: 0,
+    };
+    let mut all = [empty; 64];
+    let mut sq = 0;
+    while sq < 64 {
+        let mask = relevant_mask(sq, dirs);
+        let magic = Magic {
+            mask,
+            magic: magics[sq],
+            shift: 64 - mask.count_ones(),
+            offset: offset as u32,
+        };
+        // Every subset of the mask (the "Carry-Rippler" trick).
+        let mut subset = 0u64;
+        loop {
+            let attacks = slow_slider_attacks(sq, subset, dirs);
+            let slot = &mut table[magic.index(subset)];
+            // Two blocker patterns may only share a slot if they lead to
+            // the same attacks.
+            assert!(slot.is_empty() || slot.0 == attacks);
+            *slot = Bitboard(attacks);
+            subset = subset.wrapping_sub(mask) & mask;
+            if subset == 0 {
+                break;
+            }
+        }
+        offset += 1 << mask.count_ones();
+        all[sq] = magic;
+        sq += 1;
+    }
+    all
 }
 
 /// Walks each direction from `sq` until the edge or the first blocker
 /// (which is included, since it can be captured). This is the slow,
 /// obviously-correct version the tables are filled from.
-fn slow_slider_attacks(sq: usize, occupied: u64, dirs: &[(i8, i8)]) -> u64 {
-    let mut attacks = 0u64;
-    for &(df, dr) in dirs {
-        let (mut f, mut r) = ((sq % 8) as i8, (sq / 8) as i8);
-        loop {
-            f += df;
-            r += dr;
-            if !(0..8).contains(&f) || !(0..8).contains(&r) {
-                break;
-            }
+const fn slow_slider_attacks(sq: usize, occupied: u64, dirs: &[(i8, i8); 4]) -> u64 {
+    let mut attacks = 0;
+    let mut i = 0;
+    while i < 4 {
+        let (df, dr) = dirs[i];
+        let (mut f, mut r) = ((sq % 8) as i8 + df, (sq / 8) as i8 + dr);
+        while f >= 0 && f < 8 && r >= 0 && r < 8 {
             let bit = 1u64 << (r * 8 + f);
             attacks |= bit;
             if occupied & bit != 0 {
                 break;
             }
+            (f, r) = (f + df, r + dr);
         }
+        i += 1;
     }
     attacks
 }
 
 /// The squares whose occupancy can change the slider's attacks: every
 /// ray square except the last one before the edge.
-fn relevant_mask(sq: usize, dirs: &[(i8, i8)]) -> u64 {
-    let mut mask = 0u64;
-    for &(df, dr) in dirs {
-        let (mut f, mut r) = ((sq % 8) as i8, (sq / 8) as i8);
-        loop {
-            let (nf, nr) = (f + df, r + dr);
-            let (nnf, nnr) = (nf + df, nr + dr);
-            if !(0..8).contains(&nnf) || !(0..8).contains(&nnr) {
-                break;
-            }
-            mask |= 1u64 << (nr * 8 + nf);
-            f = nf;
-            r = nr;
-        }
+const fn relevant_mask(sq: usize, dirs: &[(i8, i8); 4]) -> u64 {
+    let mut mask = 0;
+    let mut i = 0;
+    while i < 4 {
+        let (df, dr) = dirs[i];
+        let ray = ray(sq, df, dr);
+        // The last square of the ray is the one furthest from `sq`.
+        let last = if df + 8 * dr > 0 {
+            1u64 << 63 >> (ray.leading_zeros() % 64)
+        } else {
+            ray & ray.wrapping_neg()
+        };
+        mask |= ray & !last;
+        i += 1;
     }
     mask
 }
 
-fn find_magic(
-    sq: usize,
-    dirs: &[(i8, i8)],
-    rng: &mut XorShift,
-    table: &mut Vec<Bitboard>,
-) -> Magic {
-    let mask = relevant_mask(sq, dirs);
-    let bits = mask.count_ones();
-    let size = 1usize << bits;
-
-    // Every subset of the mask (the "Carry-Rippler" trick), paired with
-    // the attacks it produces.
-    let mut occupancies = Vec::with_capacity(size);
-    let mut attacks = Vec::with_capacity(size);
-    let mut subset = 0u64;
-    loop {
-        occupancies.push(subset);
-        attacks.push(slow_slider_attacks(sq, subset, dirs));
-        subset = subset.wrapping_sub(mask) & mask;
-        if subset == 0 {
-            break;
-        }
-    }
-
-    let offset = table.len();
-    table.resize(offset + size, Bitboard::EMPTY);
-    let slot = &mut table[offset..];
-
-    // `tried[i] == attempt` means slot i was filled during this attempt.
-    // Saves clearing the slice for every candidate.
-    let mut tried = vec![0u32; size];
-    let mut attempt = 0u32;
-
-    loop {
-        // Numbers with few set bits make better magics.
-        let magic = rng.next() & rng.next() & rng.next();
-        if (mask.wrapping_mul(magic) >> 56).count_ones() < 6 {
-            continue;
-        }
-        attempt += 1;
-
-        let mut ok = true;
-        for (&occ, &att) in occupancies.iter().zip(&attacks) {
-            let i = (occ.wrapping_mul(magic) >> (64 - bits)) as usize;
-            if tried[i] != attempt {
-                tried[i] = attempt;
-                slot[i] = Bitboard(att);
-            } else if slot[i].0 != att {
-                // Two blocker patterns with different attacks collided.
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            return Magic {
-                mask,
-                magic,
-                shift: 64 - bits,
-                offset,
-            };
-        }
-    }
-}
-
-struct XorShift(u64);
-
-impl XorShift {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-}
+// Found once by trying random numbers with few bits set until one worked
+// for each square. The compiler checks them again in `fill`.
+#[rustfmt::skip]
+const BISHOP_MAGICS: [u64; 64] = [
+    0x8008_0298_0200_2200, 0x4291_0408_0880_2804, 0x0008_1800_4080_0300, 0x0008_8a02_02aa_1050,
+    0x0004_10a8_0000_0000, 0x0009_1008_0404_0009, 0x0801_1401_2108_0011, 0xa040_8084_0082_4000,
+    0x0000_08a0_0404_0048, 0x0600_2004_4080_8114, 0x2020_4104_0120_4403, 0x0004_0410_6200_c001,
+    0x0100_0110_4080_0026, 0x0008_0088_200a_0820, 0x0008_0048_0464_2080, 0x4000_0044_0298_1800,
+    0x0710_0022_2002_0088, 0x2010_8082_0202_0402, 0x8010_0808_4400_2820, 0x800c_0001_2402_8000,
+    0x0002_0004_2201_0040, 0x6438_4022_0042_2000, 0x0010_a100_4c0c_2000, 0x000a_00e1_0901_0190,
+    0x0802_2010_4004_14c0, 0x8428_0222_2024_0101, 0x0008_0880_0404_0010, 0x0008_0800_0022_0020,
+    0x0421_0100_0010_4000, 0x2191_0208_2500_a000, 0x0018_0080_4212_0150, 0x0210_8020_a09c_0402,
+    0x301c_2020_0089_0208, 0xa004_0220_0008_0100, 0x100c_0241_0088_1200, 0x8000_0808_0046_0a00,
+    0x1004_0108_0444_0040, 0x420c_9200_8004_1000, 0x0501_8c01_1444_0100, 0x0004_0100_308a_0080,
+    0x0020_8210_4280_1000, 0x0202_0261_2000_1c02, 0x0002_0010_4400_0800, 0x20aa_8442_0080_0801,
+    0x0000_0120_1100_1200, 0x0860_2090_0880_8042, 0x0008_1000_80a8_0200, 0x0808_0200_5042_0201,
+    0x0005_1c01_04c0_0000, 0x0000_8401_0882_0022, 0x000a_4618_4208_0004, 0x2400_4009_1488_0002,
+    0x0004_0040_1024_81b4, 0x2104_a142_0202_0060, 0x0004_0810_4102_0060, 0x00a0_8400_8200_5100,
+    0x0000_4122_1010_1482, 0x0108_5042_0804_2210, 0x0000_2004_4c04_0405, 0x4140_0502_0605_1401,
+    0x0122_0080_5182_0200, 0x0082_8004_2810_9100, 0x9104_0424_5444_0401, 0x141e_200c_0082_0848,
+];
+#[rustfmt::skip]
+const ROOK_MAGICS: [u64; 64] = [
+    0x0280_0388_6040_0010, 0x0980_2000_4000_b080, 0x2100_1100_0840_2002, 0x0880_0800_8104_1000,
+    0x0200_0200_2004_1008, 0x2300_0400_0801_0012, 0x0c00_2830_0400_8201, 0x0180_0100_0040_7a80,
+    0x0168_8000_8040_0020, 0x0010_4000_4020_1000, 0x1001_0020_0100_1048, 0x1001_0024_0810_0100,
+    0x0801_0004_0801_0012, 0x4001_0002_0900_0400, 0x08a2_0004_c802_0001, 0x2002_8011_4500_2280,
+    0x0080_8600_2100_4200, 0x0010_00c0_0940_2002, 0x00b0_0020_0400_2800, 0x100a_8080_1002_0800,
+    0x8101_0100_0800_0410, 0x0244_0080_0200_0480, 0x0000_0400_1081_0208, 0x2000_0200_0044_8534,
+    0x4104_4004_8000_8033, 0x0000_8101_0020_4000, 0x0440_4309_0020_0010, 0x4600_2409_0010_0100,
+    0x0060_0800_8004_0080, 0x0001_0003_0008_0400, 0x0004_0844_0001_1002, 0x0023_0402_0000_8041,
+    0x0580_0500_4300_2080, 0x0400_8040_0280_2008, 0x0001_0020_0100_4010, 0x1000_2009_0100_1000,
+    0x4410_8008_0180_0c00, 0xa012_0038_0600_1004, 0x0020_1001_0400_8802, 0x0004_8084_0200_0041,
+    0x0010_4001_7089_8000, 0x0080_5000_2000_4004, 0x1040_4080_1202_0020, 0x8010_0400_0800_4040,
+    0x2001_0801_0011_0004, 0x0000_0200_0400_8080, 0x0021_0108_1004_0002, 0x0800_008c_4302_0024,
+    0x0000_8000_2100_5100, 0x0070_2010_4000_8080, 0x0000_d042_8200_6a00, 0x0010_0144_0008_0240,
+    0x0001_0801_1005_0100, 0x0012_0008_1024_0600, 0x0402_0008_0104_0200, 0x0281_0010_8a00_4100,
+    0x0050_8003_0010_2045, 0x8208_2100_4012_0882, 0x8010_6001_0118_3441, 0x020b_0009_1000_6045,
+    0x0241_0010_0248_0005, 0x0081_0004_0088_0241, 0x0000_0090_0802_4124, 0x0048_1229_8041_0402,
+];
 
 #[cfg(test)]
 mod tests {
@@ -384,9 +374,15 @@ mod tests {
     #[test]
     fn magics_match_slow_version() {
         // Pseudo-random occupancies, compared against the ray walker.
-        let mut rng = XorShift(12345);
+        let mut seed = 12345u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
         for _ in 0..2000 {
-            let occ = rng.next() & rng.next();
+            let occ = random() & random();
             for i in 0..64 {
                 let s = Square::new(i as u8);
                 let b = Bitboard(occ);
@@ -400,5 +396,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn lines_between_squares() {
+        assert_eq!(between(sq("b2"), sq("e5")), squares(&["c3", "d4"]));
+        assert_eq!(between(sq("h4"), sq("h7")), squares(&["h5", "h6"]));
+        assert_eq!(between(sq("a1"), sq("b1")), Bitboard::EMPTY);
+        assert_eq!(between(sq("a1"), sq("b3")), Bitboard::EMPTY);
+        assert_eq!(
+            line_through(sq("c1"), sq("a3")),
+            squares(&["a3", "b2", "c1"])
+        );
+        assert_eq!(line_through(sq("d2"), sq("d7")), Bitboard::file(3));
+        assert_eq!(line_through(sq("a1"), sq("b3")), Bitboard::EMPTY);
     }
 }

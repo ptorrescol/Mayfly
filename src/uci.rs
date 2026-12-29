@@ -30,7 +30,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::attacks;
 use crate::board::Board;
 use crate::book::Book;
 use crate::eval;
@@ -64,8 +63,7 @@ from a GUI: uci, isready, ucinewgame, setoption name <option> value <value>";
 
 /// Reads and answers commands until "quit" or the end of the input.
 pub fn run() {
-    // Build the tables now rather than on the first move's clock.
-    attacks::init();
+    // Read the network now rather than on the first move's clock.
     nnue::prepare();
     println!("Mayfly {}", env!("CARGO_PKG_VERSION"));
 

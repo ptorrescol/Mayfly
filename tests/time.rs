@@ -34,7 +34,6 @@ fn check(fen: &str, limit: Duration, budget: impl Fn(Instant) -> TimeBudget) {
 // One test, so that nothing else is using the CPU while it runs.
 #[test]
 fn legal_move_within_the_limit() {
-    mayfly::attacks::init();
     mayfly::nnue::prepare();
     for fen in FENS {
         for ms in [5, 10, 50, 200] {
