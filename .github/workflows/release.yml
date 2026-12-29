@@ -1,9 +1,11 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds the engine and publishes it.
+# Pushing a tag like v0.1.0 builds the engine and publishes it. Started by
+# hand it does the same, except for the publishing.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,7 +22,16 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+      - run: rustup component add llvm-tools
       - run: cargo test --release
       - run: cargo build --release
-      - run: cp target/release/mayfly.exe "mayfly-$GITHUB_REF_NAME-windows-x64.exe"
-      - run: gh release create "$GITHUB_REF_NAME" mayfly-*.exe --verify-tag --title "Mayfly $GITHUB_REF_NAME" --notes-file .github/release-notes.md
+      # One for processors with AVX2, which came up around 2013, and one
+      # for all the others.
+      - run: |
+          name="mayfly-${GITHUB_REF_NAME//\//-}-windows-x64"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          .github/build-release.sh "$name.exe" -Ctarget-cpu=x86-64-v3
+          .github/build-release.sh "$name-older-pcs.exe"
+      - run: .github/compare.sh target/release/mayfly.exe "./$NAME.exe" "./$NAME-older-pcs.exe"
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" "$NAME.exe" "$NAME-older-pcs.exe" --verify-tag --title "Mayfly $GITHUB_REF_NAME" --notes-file .github/release-notes.md
