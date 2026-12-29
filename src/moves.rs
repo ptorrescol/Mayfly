@@ -5,7 +5,9 @@
 //! later, when the search stores millions of them.
 
 use std::fmt;
+use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
+use std::slice;
 
 use crate::types::{PieceKind, Square};
 
@@ -110,37 +112,45 @@ impl fmt::Debug for Move {
 /// the stack is enough, and avoids allocating for every position.
 pub const MAX_MOVES: usize = 256;
 
+/// The legal moves of a position, or some of them.
+pub type MoveList = List<Move>;
+
+/// A list with room for one item per move.
+///
+/// The search makes a few of these for every position. Filling the unused
+/// places with zeros first would take time for nothing, so they are left as
+/// they are, and only the first `len` may be read.
 #[derive(Clone)]
-pub struct MoveList {
-    moves: [Move; MAX_MOVES],
+pub struct List<T: Copy> {
+    items: [MaybeUninit<T>; MAX_MOVES],
     len: usize,
 }
 
-impl MoveList {
-    pub fn new() -> MoveList {
-        MoveList {
-            moves: [Move::default(); MAX_MOVES],
+impl<T: Copy> List<T> {
+    pub fn new() -> List<T> {
+        List {
+            items: [const { MaybeUninit::uninit() }; MAX_MOVES],
             len: 0,
         }
     }
 
-    pub fn push(&mut self, mv: Move) {
-        self.moves[self.len] = mv;
+    pub fn push(&mut self, item: T) {
+        self.items[self.len].write(item);
         self.len += 1;
     }
 
-    /// Keeps only the first `len` moves.
+    /// Keeps only the first `len` items.
     pub fn truncate(&mut self, len: usize) {
         self.len = self.len.min(len);
     }
 
-    /// Keeps only the moves for which `keep` returns true.
-    pub fn retain(&mut self, mut keep: impl FnMut(Move) -> bool) {
+    /// Keeps only the items for which `keep` returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(T) -> bool) {
         let mut kept = 0;
         for i in 0..self.len {
-            let mv = self.moves[i];
-            if keep(mv) {
-                self.moves[kept] = mv;
+            let item = self[i];
+            if keep(item) {
+                self[kept] = item;
                 kept += 1;
             }
         }
@@ -148,29 +158,31 @@ impl MoveList {
     }
 }
 
-impl Default for MoveList {
+impl<T: Copy> Default for List<T> {
     fn default() -> Self {
-        MoveList::new()
+        List::new()
     }
 }
 
-impl Deref for MoveList {
-    type Target = [Move];
-    fn deref(&self) -> &[Move] {
-        &self.moves[..self.len]
+impl<T: Copy> Deref for List<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        // Safe because `push` has filled the first `len` places.
+        unsafe { slice::from_raw_parts(self.items.as_ptr().cast(), self.len) }
     }
 }
 
 /// Lets the search reorder the moves in place, e.g. with `sort_by_key`.
-impl DerefMut for MoveList {
-    fn deref_mut(&mut self) -> &mut [Move] {
-        &mut self.moves[..self.len]
+impl<T: Copy> DerefMut for List<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        // Safe for the same reason.
+        unsafe { slice::from_raw_parts_mut(self.items.as_mut_ptr().cast(), self.len) }
     }
 }
 
-impl<'a> IntoIterator for &'a MoveList {
-    type Item = &'a Move;
-    type IntoIter = std::slice::Iter<'a, Move>;
+impl<'a, T: Copy> IntoIterator for &'a List<T> {
+    type Item = &'a T;
+    type IntoIter = slice::Iter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }

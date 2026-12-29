@@ -151,7 +151,7 @@ use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{Before, Here, History, Played};
 use crate::movegen::KingDanger;
-use crate::moves::{MAX_MOVES, Move, MoveList};
+use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::{gains, loses_material};
 use crate::time::{Outlook, TimeBudget};
@@ -1044,13 +1044,14 @@ fn alpha_beta(
     let before = state.before(ply);
     let attacked = board.attacked_by(board.side_to_move.flip());
     let here = state.history.here(board, before, attacked);
-    let mut scores = [0; MAX_MOVES];
-    for (i, &mv) in moves.iter().enumerate() {
-        scores[i] = if first == Some(mv) {
+    let mut scores = List::new();
+    for &mv in &moves {
+        let score = if first == Some(mv) {
             TABLE_MOVE
         } else {
             order_score(board, mv, killers, state.history, &here)
         };
+        scores.push(score);
     }
 
     // In pawn endings having to move can cost everything, so there every
@@ -1516,9 +1517,9 @@ fn quiescence(
         Bitboard::EMPTY
     };
     let here = state.history.here(board, before, attacked);
-    let mut scores = [0; MAX_MOVES];
-    for (i, &mv) in moves.iter().enumerate() {
-        scores[i] = if first == Some(mv) {
+    let mut scores = List::new();
+    for &mv in &moves {
+        let score = if first == Some(mv) {
             TABLE_MOVE
         } else if is_quiet(mv) {
             here.score(board, mv)
@@ -1526,6 +1527,7 @@ fn quiescence(
             state.tt.prefetch(board.likely_hash_after(mv));
             TACTICAL_BASE + mvv_lva(board, mv) + state.history.capture_score(board, mv) / 4
         };
+        scores.push(score);
     }
 
     for i in 0..moves.len() {
