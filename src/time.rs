@@ -84,6 +84,8 @@ pub struct TimeBudget {
     start: Instant,
     soft: Duration,
     hard: Duration,
+    /// Whether time that isn't used is lost.
+    fixed: bool,
 }
 
 impl TimeBudget {
@@ -95,6 +97,7 @@ impl TimeBudget {
             start,
             soft: limit,
             hard: limit,
+            fixed: true,
         }
     }
 
@@ -129,6 +132,7 @@ impl TimeBudget {
             start,
             soft: target.min(hard),
             hard,
+            fixed: false,
         }
     }
 
@@ -149,7 +153,7 @@ impl TimeBudget {
             return false;
         }
         // With a fixed move time, unused time is lost anyway: try.
-        if self.soft == self.hard {
+        if self.fixed {
             return true;
         }
         if elapsed.as_secs_f64() >= self.soft.as_secs_f64() * outlook.scale() {
@@ -199,6 +203,24 @@ mod tests {
         assert_eq!(b.hard, ms(245));
         let b = TimeBudget::from_clock(Instant::now(), ms(2_230), ms(100), None);
         assert_eq!(b.soft, ms(175));
+    }
+
+    #[test]
+    fn easy_moves_are_quick_even_when_the_clock_caps_the_time() {
+        let easy = Outlook {
+            recapture: true,
+            ..Outlook::default()
+        };
+        // Here the soft and the hard limit are the same.
+        for (left, increment, moves) in [(1_000, 1_000, None), (2_000, 0, Some(1))] {
+            let start = Instant::now() - ms(100);
+            let b = TimeBudget::from_clock(start, ms(left), ms(increment), moves);
+            assert_eq!(b.soft, b.hard);
+            assert!(!b.allows_next_depth(ms(1), ms(1), easy));
+        }
+        let start = Instant::now() - ms(100);
+        let b = TimeBudget::move_time(start, ms(1_000));
+        assert!(b.allows_next_depth(ms(1), ms(1), easy));
     }
 
     #[test]
