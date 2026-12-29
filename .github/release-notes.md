@@ -1,8 +1,12 @@
-Download the exe below and add it to your chess program (Cute Chess, Arena, En Croissant) as a UCI engine.
+There are two downloads for Windows. Add one of them to your chess program (Cute Chess, Arena, En Croissant) as a UCI engine:
 
-New since v0.2.1:
+- **windows-x64**: the fastest one. Take this one first.
+- **windows-x64-older-pcs**: for processors from before about 2013, or if the first one doesn't start. It plays the same, a little slower.
 
-- Mayfly judges positions with its own neural network, trained from scratch for it on 182 million positions. This is by far its biggest step: about 420 Elo in games of 1 second.
-- It searches almost twice as many positions per second as the first version with the network.
-- It remembers which quiet moves worked after the last two moves, tries them sooner and looks at them more closely.
-- It looks one move deeper when only one move is good.
+New since v1.0.0, tested in games of 1 second:
+
+- A smarter search. It spends less time on unpromising moves and looks further ahead: about 285 Elo.
+- The neural network knows where the kings are, and was trained on far more varied positions: about 18 and 16 Elo.
+- Faster code that plays the same moves: about 41 Elo.
+
+These numbers come from games against earlier versions of Mayfly, so they can't be added up. Against other engines the gain will be smaller.
