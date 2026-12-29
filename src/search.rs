@@ -1591,12 +1591,14 @@ fn quiescence(
 /// list up front would be wasted work whenever the first move or two
 /// already cause a cutoff, which is exactly what good ordering aims for.
 fn pick_best(moves: &mut [Move], scores: &mut [i32], i: usize) -> Move {
-    let mut best = i;
-    for j in i + 1..moves.len() {
-        if scores[j] > scores[best] {
-            best = j;
-        }
+    // Each score is put together with its position in one number, so the
+    // compiler can look for the highest one without any jumps. The first of
+    // equal scores wins.
+    let mut top = i32::MIN;
+    for (j, &score) in scores[..moves.len()].iter().enumerate().skip(i) {
+        top = top.max(score * MAX_MOVES as i32 + (MAX_MOVES - 1 - j) as i32);
     }
+    let best = MAX_MOVES - 1 - top.rem_euclid(MAX_MOVES as i32) as usize;
     moves.swap(i, best);
     scores.swap(i, best);
     moves[i]
