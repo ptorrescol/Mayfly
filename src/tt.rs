@@ -27,6 +27,8 @@ pub const MAX_MB: usize = 4096;
 pub enum Bound {
     #[default]
     Empty,
+    /// There is no score yet, only the evaluation.
+    None,
     Exact,
     /// The real score is this or higher.
     Lower,
@@ -79,7 +81,7 @@ impl Entry {
             Bound::Exact => true,
             Bound::Lower => self.score >= beta,
             Bound::Upper => self.score <= alpha,
-            Bound::Empty => false,
+            Bound::Empty | Bound::None => false,
         };
         (settled && self.depth >= depth).then_some(self.score)
     }
@@ -91,7 +93,7 @@ impl Entry {
             Bound::Exact => self.score,
             Bound::Lower => eval.max(self.score),
             Bound::Upper => eval.min(self.score),
-            Bound::Empty => eval,
+            Bound::Empty | Bound::None => eval,
         }
     }
 }
@@ -157,6 +159,23 @@ impl TranspositionTable {
             bound: slot.bound,
             eval: (slot.eval != NO_EVAL).then_some(slot.eval as i32),
         })
+    }
+
+    /// Remembers only the evaluation of a position, before it is searched.
+    /// Often it turns out that it doesn't have to be, and then nothing else
+    /// would be stored. Results of a search are worth more, so this only
+    /// takes slots without one.
+    pub fn put_eval(&mut self, key: u64, eval: i32) {
+        let index = self.index(key);
+        let slot = &mut self.slots[index];
+        if matches!(slot.bound, Bound::Empty | Bound::None) {
+            *slot = Slot {
+                key: short_key(key),
+                eval: eval as i16,
+                bound: Bound::None,
+                ..Slot::default()
+            };
+        }
     }
 
     pub fn put(&mut self, key: u64, ply: i32, entry: Entry) {
@@ -274,6 +293,22 @@ mod tests {
             );
             assert_eq!(tt.get(7, 0).unwrap().eval, eval);
         }
+    }
+
+    #[test]
+    fn an_evaluation_alone_only_takes_empty_slots() {
+        let mut tt = TranspositionTable::new(1);
+        tt.put_eval(7, -40);
+        let found = tt.get(7, 0).unwrap();
+        assert_eq!((found.eval, found.best_move), (Some(-40), None));
+        assert_eq!(found.cutoff(0, -100, 100), None);
+        assert_eq!(found.refine(12), 12);
+        // Another position in the same slot, then a real result.
+        tt.put_eval(8, 60);
+        assert!(tt.get(7, 0).is_none());
+        tt.put(8, 0, entry(5, 1, Bound::Upper));
+        tt.put_eval(7, -40);
+        assert_eq!(tt.get(8, 0).unwrap().score, 5);
     }
 
     /// The table stores only part of the hash. The slot has to give away

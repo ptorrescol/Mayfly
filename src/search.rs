@@ -996,7 +996,11 @@ fn alpha_beta(
     let network = if in_check {
         -INFINITY
     } else {
-        *known_eval.get_or_insert_with(|| state.evaluate(board, ply))
+        *known_eval.get_or_insert_with(|| {
+            let eval = state.evaluate(board, ply);
+            state.tt.put_eval(key, eval);
+            eval
+        })
     };
     let last = state.before(ply)[0];
     let eval = network + state.correction.get(board, last);
