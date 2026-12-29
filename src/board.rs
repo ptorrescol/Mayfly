@@ -54,16 +54,12 @@ pub struct Board {
     /// One bitboard per color, all kinds together.
     colors: [Bitboard; 2],
     /// Square-centric copy of the same information, so "what is on e4?"
-    /// is a single array lookup instead of a scan over the bitboards.
+    /// is a single array lookup instead of a scan over the bitboards. One
+    /// byte per square, see `code`, because the search copies the board for
+    /// every move.
     mailbox: [Option<Piece>; 64],
     /// The pieces' part of the position's hash, see `zobrist`.
     pieces_key: u64,
-    /// Sum of what all the pieces are worth on their squares, white minus
-    /// black, see `psqt`. Kept up to date so the evaluation doesn't have
-    /// to go over the board.
-    piece_scores: Score,
-    /// How many pieces are left, for blending the two halves of a score.
-    phase: i32,
 
     pub side_to_move: Color,
     pub castling: CastlingRights,
@@ -83,8 +79,6 @@ impl Board {
             colors: [Bitboard::EMPTY; 2],
             mailbox: [None; 64],
             pieces_key: 0,
-            piece_scores: Score::ZERO,
-            phase: 0,
             side_to_move: Color::White,
             castling: CastlingRights::NONE,
             en_passant: None,
@@ -110,26 +104,20 @@ impl Board {
 
     /// Places a piece on an empty square.
     pub fn put(&mut self, sq: Square, piece: Piece) {
-        debug_assert!(
-            self.mailbox[sq.index()].is_none(),
-            "square {sq} is occupied"
-        );
+        debug_assert!(self.piece_on(sq).is_none(), "square {sq} is occupied");
         self.pieces[piece.kind.index()].set(sq);
         self.colors[piece.color.index()].set(sq);
         self.mailbox[sq.index()] = Some(piece);
         self.pieces_key ^= piece_key(piece, sq);
-        self.piece_scores += piece_score(piece, sq);
-        self.phase += PHASE_WEIGHTS[piece.kind.index()];
     }
 
     /// Removes and returns whatever is on the square.
     pub fn remove(&mut self, sq: Square) -> Option<Piece> {
-        let piece = self.mailbox[sq.index()].take()?;
+        let piece = self.piece_on(sq)?;
+        self.mailbox[sq.index()] = None;
         self.pieces[piece.kind.index()].clear(sq);
         self.colors[piece.color.index()].clear(sq);
         self.pieces_key ^= piece_key(piece, sq);
-        self.piece_scores -= piece_score(piece, sq);
-        self.phase -= PHASE_WEIGHTS[piece.kind.index()];
         Some(piece)
     }
 
@@ -137,14 +125,23 @@ impl Board {
         self.pieces_key
     }
 
+    /// Sum of what all the pieces are worth on their squares, white minus
+    /// black, see `psqt`.
     pub fn piece_scores(&self) -> Score {
-        self.piece_scores
+        let mut sum = Score::ZERO;
+        for sq in self.occupied() {
+            sum += self
+                .piece_on(sq)
+                .map_or(Score::ZERO, |p| piece_score(p, sq));
+        }
+        sum
     }
 
     /// `MAX_PHASE` with all the pieces on the board, 0 with only kings
     /// and pawns. Early promotions can take it above the maximum.
     pub fn phase(&self) -> i32 {
-        self.phase
+        let weight = |kind| PHASE_WEIGHTS[kind as usize] * self.kind(kind).count() as i32;
+        PieceKind::ALL.into_iter().map(weight).sum()
     }
 
     pub fn piece_on(&self, sq: Square) -> Option<Piece> {
