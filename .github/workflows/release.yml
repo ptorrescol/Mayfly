@@ -33,5 +33,15 @@ jobs:
           .github/build-release.sh "$name.exe" -Ctarget-cpu=x86-64-v3
           .github/build-release.sh "$name-older-pcs.exe"
       - run: .github/compare.sh target/release/mayfly.exe "./$NAME.exe" "./$NAME-older-pcs.exe"
+      # Making the release on GitHub's website also pushes a tag, so it may
+      # exist already. Then it only needs the files and the notes.
       - if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" "$NAME.exe" "$NAME-older-pcs.exe" --verify-tag --title "Mayfly $GITHUB_REF_NAME" --notes-file .github/release-notes.md
+        run: |
+          title="Mayfly $GITHUB_REF_NAME"
+          notes=.github/release-notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$NAME.exe" "$NAME-older-pcs.exe" --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" "$NAME.exe" "$NAME-older-pcs.exe" --verify-tag --title "$title" --notes-file "$notes"
+          fi
