@@ -43,14 +43,14 @@ const LIMIT: i32 = 16_384;
 /// How much one cutoff counts: this for every ply of depth, less the
 /// offset, up to the maximum. Deeper cutoffs save more work, so they count
 /// for more.
-const BONUS: i32 = 340;
-const BONUS_OFFSET: i32 = 50;
-const BONUS_MAX: i32 = 1_700;
+const BONUS: i32 = 397;
+const BONUS_OFFSET: i32 = 33;
+const BONUS_MAX: i32 = 1_659;
 
-/// How much a move counts for every centipawn that it changes the
+/// How much a move counts for every 16 centipawns that it changes the
 /// evaluation, up to the maximum. Not much, as that is only a first guess.
-const GAIN_BONUS: i32 = 3;
-const GAIN_BONUS_MAX: i32 = 400;
+const GAIN_BONUS: i32 = 54;
+const GAIN_BONUS_MAX: i32 = 412;
 
 /// Kinds of piece (of both colors) times squares.
 const PLAYED: usize = 12 * 64;
@@ -196,7 +196,7 @@ impl History {
     /// `side` played the quiet move `mv`, and its position got better by
     /// `gain` centipawns at first sight. `danger` is as in the function.
     pub fn judge(&mut self, side: Color, mv: Move, danger: usize, gain: i32) {
-        let bonus = (gain * GAIN_BONUS).clamp(-GAIN_BONUS_MAX, GAIN_BONUS_MAX);
+        let bonus = (gain * GAIN_BONUS / 16).clamp(-GAIN_BONUS_MAX, GAIN_BONUS_MAX);
         let scores = &mut self.alone[side.index()][danger];
         adjust(&mut scores[mv.from().index()][mv.to().index()], bonus);
     }
@@ -293,7 +293,7 @@ mod tests {
         history.judge(Color::White, up, 0, 30);
         history.judge(Color::White, down, 0, -5_000);
         let score = |mv| history.score(&board, mv, [None; 2], Bitboard::EMPTY);
-        assert_eq!(score(up), 30 * GAIN_BONUS);
+        assert_eq!(score(up), 30 * GAIN_BONUS / 16);
         assert_eq!(score(down), -GAIN_BONUS_MAX);
     }
 

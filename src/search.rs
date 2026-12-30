@@ -195,24 +195,24 @@ const NULL_MOVE_MIN_DEPTH: i32 = 2;
 /// How much less deeply the position is searched after a pass: a fixed
 /// part, more the deeper the search is, and one ply more for every so many
 /// centipawns the side is ahead of what it needs.
-const NULL_MOVE_BASE: i32 = 4;
-const NULL_MOVE_DEPTH_DIVISOR: i32 = 3;
-const NULL_MOVE_EVAL_DIVISOR: i32 = 200;
-const NULL_MOVE_EVAL_MAX: i32 = 3;
+const NULL_MOVE_BASE: f32 = 3.53;
+const NULL_MOVE_PER_PLY: f32 = 0.341;
+const NULL_MOVE_EVAL_DIVISOR: f32 = 168.0;
+const NULL_MOVE_EVAL_MAX: f32 = 3.0;
 
 /// Reverse futility pruning is used up to this many plies above the leaves.
 const REVERSE_FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far ahead a side has to be for that, for every ply still to go.
-const REVERSE_FUTILITY_MARGIN: i32 = 80;
+const REVERSE_FUTILITY_MARGIN: i32 = 60;
 
 /// Razoring is used up to this many plies above the leaves.
 const RAZORING_MAX_DEPTH: i32 = 3;
 
 /// How far behind a side has to be for that: a fixed part, and more for
 /// every ply still to go.
-const RAZORING_BASE: i32 = 100;
-const RAZORING_MARGIN: i32 = 200;
+const RAZORING_BASE: i32 = 107;
+const RAZORING_MARGIN: i32 = 230;
 
 /// Futility pruning is used for moves that would be searched up to this
 /// deep.
@@ -220,31 +220,33 @@ const FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far behind a side has to be for that: a fixed part, more for every
 /// ply the move would be searched, and a little for the move's history.
-const FUTILITY_BASE: i32 = 20;
-const FUTILITY_MARGIN: i32 = 80;
-const FUTILITY_HISTORY_DIVISOR: i32 = 200;
+const FUTILITY_BASE: i32 = 11;
+const FUTILITY_MARGIN: i32 = 45;
+const FUTILITY_HISTORY_DIVISOR: i32 = 131;
 
 /// Late move pruning is used up to this many plies above the leaves.
 const LATE_MOVE_MAX_DEPTH: i32 = 4;
 
-/// For that, this many moves plus the depth squared are looked at, or
-/// half of it when not improving.
-const LATE_MOVE_BASE: i32 = 6;
+/// For that, this many moves plus so many times the depth squared are
+/// looked at, divided by the last number when not improving.
+const LATE_MOVE_BASE: f32 = 7.55;
+const LATE_MOVE_DEPTH: f32 = 1.15;
+const LATE_MOVE_NOT_IMPROVING: f32 = 1.82;
 
 /// Up to this many plies above the leaves, moves that lose too much
 /// material are skipped. Too much is this for quiet moves, times the
 /// square of how deep the move would be searched, and this for captures,
 /// for every ply still to go.
 const EXCHANGE_MAX_DEPTH: i32 = 10;
-const EXCHANGE_QUIET: i32 = 30;
-const EXCHANGE_CAPTURE: i32 = 120;
+const EXCHANGE_QUIET: i32 = 40;
+const EXCHANGE_CAPTURE: i32 = 111;
 
 /// The quiescence search skips a capture that would still leave the score
 /// this far below alpha.
-const CAPTURE_MARGIN: i32 = 150;
+const CAPTURE_MARGIN: i32 = 160;
 
 /// An even trade isn't tried either if the score is this far below alpha.
-const EVEN_TRADE_MARGIN: i32 = 40;
+const EVEN_TRADE_MARGIN: i32 = 47;
 
 /// It tries this many captures, and after that only the ones that take back
 /// what the opponent has just moved.
@@ -267,37 +269,43 @@ const ROOT_LMR_MIN_DEPTH: i32 = 4;
 const ROOT_LMR_FULL_MOVES: usize = 3;
 
 /// The size of the reductions in plies, see `late_move_reduction`.
-const LMR_QUIET_BASE: f32 = 0.8;
-const LMR_QUIET_DIVISOR: f32 = 2.3;
+const LMR_QUIET_BASE: f32 = 0.87;
+const LMR_QUIET_DIVISOR: f32 = 2.25;
 const LMR_CAPTURE_DIVISOR: f32 = 3.3;
 
 /// How much more, in parts of a `PLY`, when not improving.
-const LMR_NOT_IMPROVING: i32 = 512;
+const LMR_NOT_IMPROVING: i32 = 637;
 
 /// How much less on the main line, and for moves that give check or get out of
 /// it, all in parts of a `PLY`.
-const LMR_MAIN_LINE: i32 = 1_536;
-const LMR_CHECK: i32 = 400;
+const LMR_MAIN_LINE: i32 = 1_554;
+const LMR_CHECK: i32 = 254;
 
 /// How much more for captures that lose material, and how much less for every
 /// centipawn that the network's score is corrected by, up to a maximum.
-const LMR_LOSING_CAPTURE: i32 = 768;
+const LMR_LOSING_CAPTURE: i32 = 643;
 const LMR_DOUBT: i32 = 6;
-const LMR_DOUBT_MAX: i32 = 700;
+const LMR_DOUBT_MAX: i32 = 684;
 
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
-const LMR_HISTORY: i32 = 10_000;
-const LMR_CAPTURE_HISTORY: i32 = 8_192;
+const LMR_HISTORY: i32 = 9_796;
+const LMR_CAPTURE_HISTORY: i32 = 7_467;
 
-/// One ply less deep once the opponent had more good answers than this,
-/// here or in the sister positions.
+/// Less deep once the opponent had more good answers than this, here or in
+/// the sister positions.
 const LMR_CUTOFFS: i32 = 3;
+const LMR_ANSWERED: i32 = 1_007;
+
+/// Less deep where a move will probably refute the position anyway, and
+/// deeper for a move that did so in a sister position.
+const LMR_LIKELY_CUT: i32 = 838;
+const LMR_KILLER: i32 = 863;
 
 /// When a reduced search beats alpha, the full one goes a ply deeper than
 /// planned if the score is this much above the best so far, and a ply less
 /// deep if it isn't even this much above it.
-const LMR_MUCH_BETTER: i32 = 50;
+const LMR_MUCH_BETTER: i32 = 66;
 const LMR_HARDLY_BETTER: i32 = 8;
 
 /// How many plies less deeply a position must have been searched to change
@@ -305,7 +313,7 @@ const LMR_HARDLY_BETTER: i32 = 8;
 /// worse to look even less deeply.
 const HINDSIGHT_DEEPER: i32 = 3;
 const HINDSIGHT_LESS_DEEP: i32 = 2;
-const HINDSIGHT_MARGIN: i32 = 120;
+const HINDSIGHT_MARGIN: i32 = 142;
 
 /// Singular extensions are used from this many plies above the leaves.
 const SINGULAR_MIN_DEPTH: i32 = 6;
@@ -313,11 +321,12 @@ const SINGULAR_MIN_DEPTH: i32 = 6;
 /// How much older, in plies, the table's score of the best move may be.
 const SINGULAR_MAX_AGE: i32 = 3;
 
-/// How much worse all the other moves have to be, for every ply still to go.
-const SINGULAR_MARGIN: i32 = 1;
+/// How much worse all the other moves have to be for every ply still to go,
+/// in parts of 32 of a centipawn.
+const SINGULAR_MARGIN: i32 = 42;
 
 /// If they are even this much worse than that, two plies are added.
-const SINGULAR_ALONE: i32 = 25;
+const SINGULAR_ALONE: i32 = 28;
 
 /// From this depth on the search starts with a narrow window around the
 /// last score.
@@ -327,8 +336,8 @@ const ASPIRATION_MIN_DEPTH: i32 = 4;
 /// further the score is from zero, because big scores change more. It
 /// doubles each time the score falls outside, and beyond the maximum the
 /// window is dropped.
-const ASPIRATION_MARGIN: i32 = 14;
-const ASPIRATION_SCORE_DIVISOR: i32 = 12;
+const ASPIRATION_MARGIN: i32 = 15;
+const ASPIRATION_SCORE_DIVISOR: i32 = 13;
 const ASPIRATION_MARGIN_MAX: i32 = 400;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
@@ -1189,7 +1198,11 @@ fn alpha_beta(
             // About how deep the move would be searched.
             let left = (depth - 1 - usual_reduction / PLY).max(0);
             if quiet && !in_check {
-                let limit = (LATE_MOVE_BASE + depth * depth) / (2 - estimate.improving as i32);
+                let mut limit = LATE_MOVE_BASE + LATE_MOVE_DEPTH * (depth * depth) as f32;
+                if !estimate.improving {
+                    limit /= LATE_MOVE_NOT_IMPROVING;
+                }
+                let limit = limit as i32;
                 let hope = eval
                     + FUTILITY_BASE
                     + FUTILITY_MARGIN * left
@@ -1232,7 +1245,7 @@ fn alpha_beta(
             && entry.depth + SINGULAR_MAX_AGE >= depth
             && !is_mate(entry.score)
         {
-            let target = entry.score - SINGULAR_MARGIN * depth;
+            let target = entry.score - SINGULAR_MARGIN * depth / 32;
             state.excluded = Some(mv);
             let half = (depth - 1) / 2;
             let others = alpha_beta(board, half, target - 1, target, ply, likely_cut, state);
@@ -1274,11 +1287,11 @@ fn alpha_beta(
                 reduction -= LMR_MAIN_LINE;
             }
             if likely_cut {
-                reduction += PLY;
+                reduction += LMR_LIKELY_CUT;
             }
             // Our moves here and in sister positions keep being answered.
             if state.cutoffs[ply as usize + 1] > LMR_CUTOFFS {
-                reduction += PLY;
+                reduction += LMR_ANSWERED;
             }
             // Moves that give check or get out of it are forcing, and
             // killers have proved themselves.
@@ -1293,7 +1306,7 @@ fn alpha_beta(
             if quiet {
                 reduction -= history * PLY / LMR_HISTORY;
                 if scores[i] >= KILLER_2 {
-                    reduction -= PLY;
+                    reduction -= LMR_KILLER;
                 }
             } else {
                 if scores[i] < 0 {
@@ -1458,8 +1471,8 @@ fn settle_early(
         state.played[ply as usize] = None;
         state.reduced[ply as usize] = 0;
         state.quiet[ply as usize] = None;
-        let lead = ((likely - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
-        let reduced = depth - NULL_MOVE_BASE - depth / NULL_MOVE_DEPTH_DIVISOR - lead;
+        let lead = ((likely - beta) as f32 / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
+        let reduced = depth - (NULL_MOVE_BASE + depth as f32 * NULL_MOVE_PER_PLY + lead) as i32;
         let score = -alpha_beta(
             &next,
             reduced,
@@ -1775,10 +1788,14 @@ const TABLE_MOVE: i32 = 2_000_000;
 const TACTICAL_BASE: i32 = 1_000_000;
 const KILLER_1: i32 = 900_000;
 const KILLER_2: i32 = 800_000;
+/// How much the captured piece counts against the history of captures, and
+/// how much history makes up for a centipawn lost in the exchange.
+const CAPTURE_VALUE: i32 = 17;
+const CAPTURE_HISTORY: i32 = 116;
 /// How much it counts, on the scale of the history, that a piece gets away
 /// from something cheaper. By kind of piece; the king is never in danger
 /// this way, and nothing is cheaper than a pawn.
-const THREAT: [i32; 6] = [0, 4_000, 4_000, 8_000, 12_000, 0];
+const THREAT: [i32; 6] = [0, 2_900, 2_900, 5_900, 8_800, 0];
 /// Below any history score, which is the sum of three numbers of at most
 /// 16,384 either way, and of the points for threats.
 const LOSING_CAPTURE: i32 = -80_000;
@@ -1818,8 +1835,8 @@ fn order_score(
         // What has worked before may lose a little more, and what hasn't
         // has to win something.
         let history = history.capture_score(board, mv);
-        let gain = victim_value(board, mv) * 16;
-        return if gains(board, mv, -history / 100) {
+        let gain = victim_value(board, mv) * CAPTURE_VALUE;
+        return if gains(board, mv, -history / CAPTURE_HISTORY) {
             TACTICAL_BASE + gain + history
         } else {
             LOSING_CAPTURE + gain + history / 4
