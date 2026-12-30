@@ -96,7 +96,9 @@
 //!
 //! Reverse futility pruning: near the end of the search, a side that is
 //! far ahead of what the opponent will allow is not going to lose all of
-//! it in the few moves left. So the position is skipped right away.
+//! it in the few moves left. So the position is skipped right away. If one
+//! of its pieces is attacked by something cheaper it has to be further
+//! ahead, because the evaluation doesn't see that very well.
 //!
 //! Razoring: the opposite. Near the end of the search, a side that is far
 //! behind can only be saved by winning something. If the capture search
@@ -200,11 +202,18 @@ const NULL_MOVE_PER_PLY: f32 = 0.341;
 const NULL_MOVE_EVAL_DIVISOR: f32 = 168.0;
 const NULL_MOVE_EVAL_MAX: f32 = 3.0;
 
+/// With a piece attacked by something cheaper, passing is only tried when
+/// the side is this far ahead of what it needs.
+const NULL_MOVE_HANGING: i32 = 100;
+
 /// Reverse futility pruning is used up to this many plies above the leaves.
 const REVERSE_FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far ahead a side has to be for that, for every ply still to go.
 const REVERSE_FUTILITY_MARGIN: i32 = 60;
+
+/// How much further ahead when something cheaper attacks one of its pieces.
+const REVERSE_FUTILITY_HANGING: i32 = 60;
 
 /// Razoring is used up to this many plies above the leaves.
 const RAZORING_MAX_DEPTH: i32 = 3;
@@ -1112,13 +1121,23 @@ fn alpha_beta(
         }
     }
 
+    let mut threats = None;
     if !exact
         && whole
         && !main_line
         && !in_check
         && !is_mate(beta)
         && board.has_pieces(board.side_to_move)
-        && let Some(score) = settle_early(board, danger, depth, beta, ply, estimate, state)
+        && let Some(score) = settle_early(
+            board,
+            danger,
+            depth,
+            beta,
+            ply,
+            estimate,
+            &mut threats,
+            state,
+        )
     {
         return score;
     }
@@ -1141,7 +1160,7 @@ fn alpha_beta(
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
     let before = state.before(ply);
-    let threats = board.threats_by(board.side_to_move.flip());
+    let threats = threats.unwrap_or_else(|| board.threats_by(board.side_to_move.flip()));
     let attacked = threats.attacked;
     let here = state.history.here(board, before, attacked);
     let mut scores = List::new();
@@ -1422,6 +1441,10 @@ fn alpha_beta(
 /// Only for positions where a yes or no is enough, and where the side to
 /// move has more than pawns: in pawn endings having to move can cost
 /// everything.
+///
+/// If it has to work out what the opponent attacks, it leaves that in
+/// `threats`.
+#[allow(clippy::too_many_arguments)]
 fn settle_early(
     board: &Board,
     danger: &KingDanger,
@@ -1429,6 +1452,7 @@ fn settle_early(
     beta: i32,
     ply: i32,
     estimate: Estimate,
+    threats: &mut Option<Threats>,
     state: &mut SearchState,
 ) -> Option<i32> {
     let Estimate {
@@ -1439,6 +1463,11 @@ fn settle_early(
         likely_cut,
     } = estimate;
 
+    let mut hanging = || {
+        let threats = threats.get_or_insert_with(|| board.threats_by(board.side_to_move.flip()));
+        !board.hanging(threats).is_empty()
+    };
+
     // Razoring.
     if depth <= RAZORING_MAX_DEPTH && likely + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
         let score = quiescence(board, danger, beta - 1, beta, ply, Some(network), state);
@@ -1448,9 +1477,11 @@ fn settle_early(
     }
 
     // Reverse futility.
+    let safe = likely - REVERSE_FUTILITY_MARGIN * (depth - improving as i32);
     if depth <= REVERSE_FUTILITY_MAX_DEPTH
-        && likely - REVERSE_FUTILITY_MARGIN * (depth - improving as i32) >= beta
+        && safe >= beta
         && !is_mate(likely)
+        && (safe >= beta + REVERSE_FUTILITY_HANGING || !hanging())
     {
         // The evaluation is only a guess, so don't promise all of it.
         return Some((likely + beta) / 2);
@@ -1464,6 +1495,7 @@ fn settle_early(
         && likely >= beta
         && state.played[ply as usize - 1].is_some()
         && board.halfmove_clock < TT_MAX_CLOCK
+        && (likely >= beta + NULL_MOVE_HANGING || !hanging())
     {
         let mut next = board.clone();
         next.pass();
@@ -2310,6 +2342,16 @@ mod tests {
             assert!(scores[i] <= last);
             last = scores[i];
         }
+    }
+
+    #[test]
+    fn finds_hanging_pieces() {
+        // The pawn attacks the knight. The rook attacks the bishop, but that
+        // is worth less than a rook.
+        let b = Board::from_fen("4k3/8/8/4p3/3N4/r2B4/8/4K3 w - - 0 1").unwrap();
+        let hanging = b.hanging(&b.threats_by(Color::Black));
+        assert_eq!(hanging.count(), 1);
+        assert!(hanging.contains(b.parse_move("d4b3").unwrap().from()));
     }
 
     #[test]

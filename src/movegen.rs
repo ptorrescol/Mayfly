@@ -286,6 +286,18 @@ impl Board {
         }
     }
 
+    /// The pieces of the side to move that something cheaper attacks.
+    /// `threats` holds what the opponent attacks.
+    pub fn hanging(&self, threats: &Threats) -> Bitboard {
+        use PieceKind::*;
+        let side = self.side_to_move;
+        [Knight, Bishop, Rook, Queen]
+            .into_iter()
+            .fold(Bitboard::EMPTY, |found, kind| {
+                found | (self.pieces(side, kind) & threats.by_cheaper[kind.index()])
+            })
+    }
+
     /// The squares among `targets` that our king can step to.
     fn king_steps(&self, king: Square, targets: Bitboard) -> Bitboard {
         let them = self.side_to_move.flip();
