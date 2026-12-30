@@ -254,6 +254,10 @@ const EXCHANGE_CAPTURE: i32 = 111;
 /// this far below alpha.
 const CAPTURE_MARGIN: i32 = 160;
 
+/// With two or more of its pieces attacked by something cheaper, a side
+/// can't save them all. So standing pat then counts for this much less.
+const TWO_HANGING: i32 = 80;
+
 /// An even trade isn't tried either if the score is this far below alpha.
 const EVEN_TRADE_MARGIN: i32 = 47;
 
@@ -1648,6 +1652,13 @@ fn quiescence(
             Some(entry) if !exact && !is_mate(entry.score) => entry.refine(eval),
             _ => eval,
         };
+        // Only looked at where it can make a difference, because it takes time.
+        if !exact && best >= beta && best < beta + TWO_HANGING {
+            let threats = board.threats_by(board.side_to_move.flip());
+            if board.hanging(&threats).count() >= 2 {
+                best -= TWO_HANGING;
+            }
+        }
         if best >= beta {
             // The evaluation is only a guess, so don't promise all of it.
             if !exact && !is_mate(best) && !is_mate(beta) {
