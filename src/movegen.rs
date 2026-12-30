@@ -48,6 +48,15 @@ const CASTLING_KEEP: [u8; 64] = {
     keep
 };
 
+/// The squares one side attacks.
+#[derive(Clone, Copy)]
+pub struct Threats {
+    /// All of them.
+    pub attacked: Bitboard,
+    /// For each kind of piece, the squares attacked by something cheaper.
+    pub by_cheaper: [Bitboard; 6],
+}
+
 impl Board {
     /// Is `sq` attacked by any piece of color `by`?
     ///
@@ -235,6 +244,12 @@ impl Board {
 
     /// All squares that `by` attacks, its own pieces included.
     pub fn attacked_by(&self, by: Color) -> Bitboard {
+        self.threats_by(by).attacked
+    }
+
+    /// The same, and which pieces would be lost there because something
+    /// cheaper attacks the square.
+    pub fn threats_by(&self, by: Color) -> Threats {
         let occupied = self.occupied();
         let pawns = self.pieces(by, PieceKind::Pawn);
         let (left, right) = match by {
@@ -247,18 +262,28 @@ impl Board {
                 (pawns & !Bitboard::FILE_H) >> 7,
             ),
         };
-        let mut attacked = left | right | king_attacks(self.king_square(by));
+        // From cheap to expensive, each with all the cheaper ones.
+        let by_pawns = left | right;
+        let mut by_minors = by_pawns;
         for from in self.pieces(by, PieceKind::Knight) {
-            attacked |= knight_attacks(from);
+            by_minors |= knight_attacks(from);
         }
-        let queens = self.pieces(by, PieceKind::Queen);
-        for from in self.pieces(by, PieceKind::Bishop) | queens {
-            attacked |= bishop_attacks(from, occupied);
+        for from in self.pieces(by, PieceKind::Bishop) {
+            by_minors |= bishop_attacks(from, occupied);
         }
-        for from in self.pieces(by, PieceKind::Rook) | queens {
-            attacked |= rook_attacks(from, occupied);
+        let mut by_rooks = by_minors;
+        for from in self.pieces(by, PieceKind::Rook) {
+            by_rooks |= rook_attacks(from, occupied);
         }
-        attacked
+        let mut attacked = by_rooks | king_attacks(self.king_square(by));
+        for from in self.pieces(by, PieceKind::Queen) {
+            attacked |= queen_attacks(from, occupied);
+        }
+        let none = Bitboard::EMPTY;
+        Threats {
+            attacked,
+            by_cheaper: [none, by_pawns, by_pawns, by_minors, by_rooks, none],
+        }
     }
 
     /// The squares among `targets` that our king can step to.

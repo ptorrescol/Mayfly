@@ -149,7 +149,7 @@ use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{Before, Here, History, Played};
-use crate::movegen::KingDanger;
+use crate::movegen::{KingDanger, Threats};
 use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::{gains, loses_material};
@@ -1065,14 +1065,15 @@ fn alpha_beta(
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
     let before = state.before(ply);
-    let attacked = board.attacked_by(board.side_to_move.flip());
+    let threats = board.threats_by(board.side_to_move.flip());
+    let attacked = threats.attacked;
     let here = state.history.here(board, before, attacked);
     let mut scores = List::new();
     for &mv in &moves {
         let score = if first == Some(mv) {
             TABLE_MOVE
         } else {
-            order_score(board, mv, killers, state.history, &here)
+            order_score(board, mv, killers, state.history, &here, &threats)
         };
         scores.push(score);
     }
@@ -1669,10 +1670,14 @@ const TABLE_MOVE: i32 = 2_000_000;
 const TACTICAL_BASE: i32 = 1_000_000;
 const KILLER_1: i32 = 900_000;
 const KILLER_2: i32 = 800_000;
+/// How much it counts, on the scale of the history, that a piece gets away
+/// from something cheaper. By kind of piece; the king is never in danger
+/// this way, and nothing is cheaper than a pawn.
+const THREAT: [i32; 6] = [0, 4_000, 4_000, 8_000, 12_000, 0];
 /// Below any history score, which is the sum of three numbers of at most
-/// 16,384 either way.
-const LOSING_CAPTURE: i32 = -60_000;
-const UNDERPROMOTION: i32 = -100_000;
+/// 16,384 either way, and of the points for threats.
+const LOSING_CAPTURE: i32 = -80_000;
+const UNDERPROMOTION: i32 = -120_000;
 
 /// Two quiet moves per ply that recently caused a cutoff there. Positions
 /// at the same ply in sister lines often have the same refutation, e.g. a
@@ -1695,6 +1700,7 @@ fn order_score(
     killers: [Option<Move>; 2],
     history: &History,
     here: &Here,
+    threats: &Threats,
 ) -> i32 {
     match mv.promoted_to() {
         // Promoting to a rook or bishop is almost never better than
@@ -1719,8 +1725,17 @@ fn order_score(
     } else if killers[1] == Some(mv) {
         KILLER_2
     } else {
-        here.score(board, mv)
+        here.score(board, mv) + safety(board, mv, threats)
     }
+}
+
+/// Points for a quiet move that saves a piece from something cheaper, or
+/// minus points if it puts the piece where something cheaper can take it.
+fn safety(board: &Board, mv: Move, threats: &Threats) -> i32 {
+    let kind = board.piece_on(mv.from()).unwrap().kind.index();
+    let danger = threats.by_cheaper[kind];
+    let saved = danger.contains(mv.from()) as i32 - danger.contains(mv.to()) as i32;
+    saved * THREAT[kind]
 }
 
 /// MVV-LVA: most valuable victim, least valuable attacker. The victim
@@ -2176,6 +2191,24 @@ mod tests {
     }
 
     #[test]
+    fn threatened_pieces_move_first() {
+        // The pawn on e5 attacks the knight on d4 and the square f4.
+        let b = Board::from_fen("4k3/8/8/4p3/3N3P/8/8/R3K3 w - - 0 1").unwrap();
+        let threats = b.threats_by(Color::Black);
+        let points = |mv| safety(&b, b.parse_move(mv).unwrap(), &threats);
+        assert!(points("d4b3") > 0);
+        assert_eq!(points("a1a3"), 0);
+        let b = Board::from_fen("4k3/8/8/4p3/7P/8/8/R3K1N1 w - - 0 1").unwrap();
+        let threats = b.threats_by(Color::Black);
+        assert_eq!(safety(&b, b.parse_move("g1f3").unwrap(), &threats), 0);
+        let b = Board::from_fen("4k3/8/8/4p3/R6P/8/8/4K3 w - - 0 1").unwrap();
+        let threats = b.threats_by(Color::Black);
+        assert!(safety(&b, b.parse_move("a4f4").unwrap(), &threats) < 0);
+        // The king doesn't mind what kind of piece attacks a square.
+        assert_eq!(safety(&b, b.parse_move("e1e2").unwrap(), &threats), 0);
+    }
+
+    #[test]
     fn captures_ordered_by_mvv_lva() {
         // White can take the queen on d5 with the pawn or the rook, or
         // take the knight on b5 with the pawn. PxQ first, then RxQ,
@@ -2184,9 +2217,10 @@ mod tests {
         let history = History::new();
         let mut moves = b.legal_moves();
         let here = history.here(&b, [None; 2], Bitboard::EMPTY);
+        let threats = b.threats_by(Color::Black);
         let mut scores = [0; MAX_MOVES];
         for (i, &mv) in moves.iter().enumerate() {
-            scores[i] = order_score(&b, mv, [None; 2], &history, &here);
+            scores[i] = order_score(&b, mv, [None; 2], &history, &here, &threats);
         }
         let order: Vec<String> = (0..moves.len())
             .map(|i| pick_best(&mut moves, &mut scores, i).to_string())
@@ -2200,7 +2234,17 @@ mod tests {
         let b = Board::from_fen("4k3/8/4p3/3p4/8/8/p2Q4/4K3 w - - 0 1").unwrap();
         let history = History::new();
         let here = history.here(&b, [None; 2], Bitboard::EMPTY);
-        let score = |mv| order_score(&b, b.parse_move(mv).unwrap(), [None; 2], &history, &here);
+        let threats = b.threats_by(Color::Black);
+        let score = |mv| {
+            order_score(
+                &b,
+                b.parse_move(mv).unwrap(),
+                [None; 2],
+                &history,
+                &here,
+                &threats,
+            )
+        };
         assert!(score("d2a2") > score("d2d3"));
         assert!(score("d2d5") < score("d2d3"));
     }
