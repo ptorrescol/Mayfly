@@ -111,8 +111,9 @@
 //! quiet move.
 //! So only captures, promotions and checks are tried, plus the first move.
 //!
-//! Late move pruning: near the end of the search, once a number of quiet
-//! moves have been tried and none was good enough, the rest are skipped.
+//! Late move pruning: near the end of the search, once a number of
+//! moves have been tried and none was good enough, the other quiet ones are
+//! skipped.
 //! They are sorted, so what is left are the least promising ones.
 //!
 //! Losing moves: a move that loses more material than it could reasonably
@@ -226,7 +227,7 @@ const FUTILITY_HISTORY_DIVISOR: i32 = 200;
 /// Late move pruning is used up to this many plies above the leaves.
 const LATE_MOVE_MAX_DEPTH: i32 = 4;
 
-/// For that, this many quiet moves plus the depth squared are tried, or
+/// For that, this many moves plus the depth squared are looked at, or
 /// half of it when not improving.
 const LATE_MOVE_BASE: i32 = 6;
 
@@ -1138,7 +1139,6 @@ fn alpha_beta(
     // In pawn endings having to move can cost everything, so there every
     // move is looked at.
     let may_skip = !exact && board.has_pieces(board.side_to_move);
-    let mut quiets = 0;
     // The moves searched so far, to mark them down if a later one is
     // the one that works.
     let mut failed = MoveList::new();
@@ -1163,7 +1163,6 @@ fn alpha_beta(
         let quiet = is_quiet(mv);
         let quiet_check = quiet && board.quiet_move_checks(mv, &check_squares);
         let history = if quiet {
-            quiets += 1;
             if scores[i] < KILLER_2 {
                 scores[i]
             } else {
@@ -1186,7 +1185,7 @@ fn alpha_beta(
                     + FUTILITY_BASE
                     + FUTILITY_MARGIN * left
                     + history / FUTILITY_HISTORY_DIVISOR;
-                let late = depth <= LATE_MOVE_MAX_DEPTH && quiets > limit;
+                let late = depth <= LATE_MOVE_MAX_DEPTH && count > limit;
                 let futile = left <= FUTILITY_MAX_DEPTH && hope <= alpha;
                 if !quiet_check && (late || futile) {
                     // The other quiet moves have a worse history, so the
