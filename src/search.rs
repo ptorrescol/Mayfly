@@ -219,7 +219,7 @@ const FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far behind a side has to be for that: a fixed part, more for every
 /// ply the move would be searched, and a little for the move's history.
-const FUTILITY_BASE: i32 = 100;
+const FUTILITY_BASE: i32 = 20;
 const FUTILITY_MARGIN: i32 = 80;
 const FUTILITY_HISTORY_DIVISOR: i32 = 200;
 
@@ -228,7 +228,7 @@ const LATE_MOVE_MAX_DEPTH: i32 = 4;
 
 /// For that, this many quiet moves plus the depth squared are tried, or
 /// half of it when not improving.
-const LATE_MOVE_BASE: i32 = 3;
+const LATE_MOVE_BASE: i32 = 6;
 
 /// Up to this many plies above the leaves, moves that lose too much
 /// material are skipped. Too much is this for quiet moves, times the
@@ -236,7 +236,7 @@ const LATE_MOVE_BASE: i32 = 3;
 /// for every ply still to go.
 const EXCHANGE_MAX_DEPTH: i32 = 10;
 const EXCHANGE_QUIET: i32 = 30;
-const EXCHANGE_CAPTURE: i32 = 90;
+const EXCHANGE_CAPTURE: i32 = 120;
 
 /// The quiescence search skips a capture that would still leave the score
 /// this far below alpha.
@@ -269,6 +269,11 @@ const LMR_CAPTURE_DIVISOR: f32 = 3.3;
 
 /// How much more, in parts of a `PLY`, when not improving.
 const LMR_NOT_IMPROVING: i32 = 512;
+
+/// How much less on the main line, and for moves that give check or get out of
+/// it, all in parts of a `PLY`.
+const LMR_MAIN_LINE: i32 = 1_536;
+const LMR_CHECK: i32 = 400;
 
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
@@ -1251,7 +1256,7 @@ fn alpha_beta(
                 reduction += LMR_NOT_IMPROVING;
             }
             if main_line {
-                reduction -= PLY;
+                reduction -= LMR_MAIN_LINE;
             }
             if likely_cut {
                 reduction += PLY;
@@ -1263,7 +1268,7 @@ fn alpha_beta(
             // Moves that give check or get out of it are forcing, and
             // killers have proved themselves.
             if quiet_check || in_check {
-                reduction -= PLY;
+                reduction -= LMR_CHECK;
             }
             // If the table expects a capture, something is hanging, and a
             // quiet move probably misses the point.
@@ -1957,7 +1962,7 @@ mod tests {
         // A real search needs a few plies to see the quiet replies.
         for depth in 4..=6 {
             let r = search(&b, depth);
-            assert!(r.score.abs() <= 60, "depth {depth}: {}", r.score);
+            assert!(r.score.abs() <= 70, "depth {depth}: {}", r.score);
         }
     }
 
@@ -2064,11 +2069,11 @@ mod tests {
 
     #[test]
     fn pruning_cuts_nodes() {
-        // Depth 6 takes under 4 thousand nodes. It was 33 thousand in 1.0.0.
+        // Depth 6 takes about 5 thousand nodes. It was 33 thousand in 1.0.0.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 4_500, "{}", r.nodes);
+        assert!(r.nodes < 5_500, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys

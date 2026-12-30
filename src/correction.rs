@@ -35,7 +35,7 @@ const STEP_MAX: i32 = 256;
 
 /// The most, in centipawns, that each thing can shift the score.
 const PAWNS: i32 = 64;
-const PIECES: i32 = 64;
+const PIECES: i32 = 90;
 const LAST_MOVE: i32 = 64;
 
 /// One number for each side to move.

@@ -43,7 +43,7 @@ const LIMIT: i32 = 16_384;
 /// How much one cutoff counts: this for every ply of depth, less the
 /// offset, up to the maximum. Deeper cutoffs save more work, so they count
 /// for more.
-const BONUS: i32 = 170;
+const BONUS: i32 = 340;
 const BONUS_OFFSET: i32 = 50;
 const BONUS_MAX: i32 = 1_700;
 
