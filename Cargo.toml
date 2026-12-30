@@ -14,3 +14,7 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# Set while counting for a release, see .github/build-release.sh.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(counting)"] }

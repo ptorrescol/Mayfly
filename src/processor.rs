@@ -38,7 +38,10 @@ fn find() -> Level {
             && is_x86_feature_detected!("bmi1")
             && is_x86_feature_detected!("bmi2")
             && is_x86_feature_detected!("popcnt");
-        if avx512 {
+        // While counting for a release, both of the newer levels need a run
+        // (see .github/build-release.sh).
+        let hidden = cfg!(counting) && std::env::var_os("HIDE_AVX512").is_some();
+        if avx512 && !hidden {
             return Level::Avx512;
         }
         if is_x86_feature_detected!("avx2") {

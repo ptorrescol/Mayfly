@@ -1,7 +1,4 @@
-There are two downloads for Windows. Add one of them to your chess program (Cute Chess, Arena, En Croissant) as a UCI engine:
-
-- **windows-x64**: the fastest one. Take this one first.
-- **windows-x64-older-pcs**: for processors from before about 2013, or if the first one doesn't start. It plays the same, a little slower.
+Download the file and add it to your chess program (Cute Chess, Arena, En Croissant) as a UCI engine. It runs on every 64-bit Windows PC and picks the fastest code for its processor by itself.
 
 New since v1.0.0, tested in games of 1 second:
 
