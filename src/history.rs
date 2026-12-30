@@ -30,7 +30,8 @@
 //!
 //! It is all kept from one move of the game to the next, because a good
 //! reply is usually still good two plies later. In very fast games there
-//! would hardly be time to learn it again.
+//! would hardly be time to learn it again. For the same reason a game
+//! doesn't start from nothing, but from what usually worked in others.
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -100,6 +101,11 @@ pub struct History {
     captures: Vec<[i16; 6]>,
 }
 
+/// What the moves scored on average at the end of 1,000 games that Mayfly
+/// played against itself, times 2.5: all of `alone`, then `after`, then
+/// `captures`, in two bytes each.
+static LEARNT: &[u8] = include_bytes!("history.bin");
+
 /// The part of the history that matters in one position. Finding it takes
 /// time, so that is done once for all the moves.
 pub struct Here<'a> {
@@ -136,9 +142,18 @@ impl History {
         }
     }
 
-    /// Forgets everything, for a new game.
-    pub fn clear(&mut self) {
-        *self = History::new();
+    /// To start a game with: what usually works in any game. A very fast one
+    /// leaves little time to find that out.
+    pub fn experienced() -> History {
+        let mut history = History::new();
+        let alone = history.alone.iter_mut().flatten().flatten().flatten();
+        let after = history.after.iter_mut().flatten();
+        let captures = history.captures.iter_mut().flatten();
+        let scores = alone.chain(after).chain(captures);
+        for (score, bytes) in scores.zip(LEARNT.as_chunks().0) {
+            *score = i16::from_le_bytes(*bytes);
+        }
+        history
     }
 
     /// Call at the start of every search. The scores of moves on their own
@@ -298,8 +313,18 @@ mod tests {
             history.score(&board, quiet(&board, "b1c3"), [None; 2], Bitboard::EMPTY),
             0
         );
-        history.clear();
-        assert_eq!(history.score(&board, good, [None; 2], Bitboard::EMPTY), 0);
+    }
+
+    #[test]
+    fn starts_with_what_usually_works() {
+        assert_eq!(
+            LEARNT.len(),
+            2 * (2 * 4 * 64 * 64 + PLAYED * PLAYED + PLAYED * 6)
+        );
+        let history = History::experienced();
+        let board = Board::startpos();
+        let score = |mv| history.score(&board, quiet(&board, mv), [None; 2], Bitboard::EMPTY);
+        assert!(score("g1f3") > score("f2f3"));
     }
 
     #[test]

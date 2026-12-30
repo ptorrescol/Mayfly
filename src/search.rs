@@ -439,7 +439,7 @@ impl Memory {
     pub fn new(megabytes: usize) -> Memory {
         Memory {
             table: TranspositionTable::new(megabytes),
-            history: History::new(),
+            history: History::experienced(),
             correction: Correction::new(),
         }
     }
@@ -447,7 +447,7 @@ impl Memory {
     /// Forgets everything, for a new game.
     pub fn clear(&mut self) {
         self.table.clear();
-        self.history.clear();
+        self.history = History::experienced();
         self.correction.clear();
     }
 }
