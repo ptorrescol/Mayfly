@@ -197,23 +197,23 @@ const NULL_MOVE_MIN_DEPTH: i32 = 2;
 /// How much less deeply the position is searched after a pass: a fixed
 /// part, more the deeper the search is, and one ply more for every so many
 /// centipawns the side is ahead of what it needs.
-const NULL_MOVE_BASE: f32 = 3.53;
+const NULL_MOVE_BASE: f32 = 3.45;
 const NULL_MOVE_PER_PLY: f32 = 0.341;
 const NULL_MOVE_EVAL_DIVISOR: f32 = 168.0;
 const NULL_MOVE_EVAL_MAX: f32 = 3.0;
 
 /// With a piece attacked by something cheaper, passing is only tried when
 /// the side is this far ahead of what it needs.
-const NULL_MOVE_HANGING: i32 = 100;
+const NULL_MOVE_HANGING: i32 = 113;
 
 /// Reverse futility pruning is used up to this many plies above the leaves.
 const REVERSE_FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far ahead a side has to be for that, for every ply still to go.
-const REVERSE_FUTILITY_MARGIN: i32 = 60;
+const REVERSE_FUTILITY_MARGIN: i32 = 57;
 
 /// How much further ahead when something cheaper attacks one of its pieces.
-const REVERSE_FUTILITY_HANGING: i32 = 60;
+const REVERSE_FUTILITY_HANGING: i32 = 54;
 
 /// Razoring is used up to this many plies above the leaves.
 const RAZORING_MAX_DEPTH: i32 = 3;
@@ -229,8 +229,8 @@ const FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far behind a side has to be for that: a fixed part, more for every
 /// ply the move would be searched, and a little for the move's history.
-const FUTILITY_BASE: i32 = 11;
-const FUTILITY_MARGIN: i32 = 45;
+const FUTILITY_BASE: i32 = 8;
+const FUTILITY_MARGIN: i32 = 38;
 const FUTILITY_HISTORY_DIVISOR: i32 = 131;
 
 /// Late move pruning is used up to this many plies above the leaves.
@@ -238,9 +238,9 @@ const LATE_MOVE_MAX_DEPTH: i32 = 8;
 
 /// For that, this many moves plus so many times the depth squared are
 /// looked at, divided by the last number when not improving.
-const LATE_MOVE_BASE: f32 = 7.55;
-const LATE_MOVE_DEPTH: f32 = 1.15;
-const LATE_MOVE_NOT_IMPROVING: f32 = 1.82;
+const LATE_MOVE_BASE: f32 = 7.95;
+const LATE_MOVE_DEPTH: f32 = 1.04;
+const LATE_MOVE_NOT_IMPROVING: f32 = 1.80;
 
 /// Up to this many plies above the leaves, moves that lose too much
 /// material are skipped. Too much is this for quiet moves, times the
@@ -256,7 +256,7 @@ const CAPTURE_MARGIN: i32 = 160;
 
 /// With two or more of its pieces attacked by something cheaper, a side
 /// can't save them all. So standing pat then counts for this much less.
-const TWO_HANGING: i32 = 80;
+const TWO_HANGING: i32 = 89;
 
 /// An even trade isn't tried either if the score is this far below alpha.
 const EVEN_TRADE_MARGIN: i32 = 47;
@@ -302,7 +302,7 @@ const LMR_DOUBT_MAX: i32 = 684;
 
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
-const LMR_HISTORY: i32 = 9_796;
+const LMR_HISTORY: i32 = 9_844;
 const LMR_CAPTURE_HISTORY: i32 = 7_467;
 
 /// Less deep once the opponent had more good answers than this, here or in
@@ -313,7 +313,7 @@ const LMR_ANSWERED: i32 = 1_007;
 /// Less deep where a move will probably refute the position anyway, and
 /// deeper for a move that did so in a sister position.
 const LMR_LIKELY_CUT: i32 = 838;
-const LMR_KILLER: i32 = 863;
+const LMR_KILLER: i32 = 905;
 
 /// When a reduced search beats alpha, the full one goes a ply deeper than
 /// planned if the score is this much above the best so far, and a ply less
@@ -1861,11 +1861,11 @@ const CAPTURE_HISTORY: i32 = 116;
 /// How much it counts, on the scale of the history, that a piece gets away
 /// from something cheaper. By kind of piece; the king is never in danger
 /// this way, and nothing is cheaper than a pawn.
-const THREAT: [i32; 6] = [0, 2_900, 2_900, 5_900, 8_800, 0];
+const THREAT: [i32; 6] = [0, 3_100, 3_100, 6_400, 9_500, 0];
 /// The same for a move that attacks something worth more.
-const ATTACK: i32 = 3_000;
+const ATTACK: i32 = 2_849;
 /// The same for a piece that the opponent would take after a pass.
-const LOST_BY_PASSING: i32 = 6_000;
+const LOST_BY_PASSING: i32 = 4_742;
 /// Below any history score, which is the sum of three numbers of at most
 /// 16,384 either way, and of the points for threats.
 const LOSING_CAPTURE: i32 = -80_000;

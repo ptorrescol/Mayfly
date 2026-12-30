@@ -50,12 +50,12 @@ const BONUS_MAX: i32 = 1_659;
 
 /// How much a move counts for every 16 centipawns that it changes the
 /// evaluation, up to the maximum. Not much, as that is only a first guess.
-const GAIN_BONUS: i32 = 54;
+const GAIN_BONUS: i32 = 52;
 const GAIN_BONUS_MAX: i32 = 412;
 
 /// The same for the move as a reply and as a follow-up.
-const GAIN_REPLY: i32 = 48;
-const GAIN_REPLY_MAX: i32 = 400;
+const GAIN_REPLY: i32 = 49;
+const GAIN_REPLY_MAX: i32 = 354;
 
 /// Kinds of piece (of both colors) times squares.
 const PLAYED: usize = 12 * 64;
