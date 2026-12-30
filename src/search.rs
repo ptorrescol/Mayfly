@@ -313,9 +313,12 @@ const SINGULAR_ALONE: i32 = 25;
 /// last score.
 const ASPIRATION_MIN_DEPTH: i32 = 4;
 
-/// How far that window reaches to either side. It doubles each time the
-/// score falls outside, and beyond the maximum the window is dropped.
-const ASPIRATION_MARGIN: i32 = 25;
+/// How far that window reaches to either side: a fixed part, and more the
+/// further the score is from zero, because big scores change more. It
+/// doubles each time the score falls outside, and beyond the maximum the
+/// window is dropped.
+const ASPIRATION_MARGIN: i32 = 14;
+const ASPIRATION_SCORE_DIVISOR: i32 = 12;
 const ASPIRATION_MARGIN_MAX: i32 = 400;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
@@ -765,7 +768,7 @@ fn search_root(
     order.insert(0, last.index);
 
     let (mut low, mut high) = (-INFINITY, INFINITY);
-    let mut margin = ASPIRATION_MARGIN;
+    let mut margin = ASPIRATION_MARGIN + last.score.abs() / ASPIRATION_SCORE_DIVISOR;
     if !state.limits.exact && depth >= ASPIRATION_MIN_DEPTH {
         low = (last.score - margin).max(-INFINITY);
         high = (last.score + margin).min(INFINITY);
