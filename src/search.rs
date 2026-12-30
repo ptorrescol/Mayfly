@@ -137,6 +137,9 @@
 //! moves and is skipped. In between, the move is searched a little less
 //! deeply, because it isn't the only one.
 //!
+//! Endgame tables: with only a few pieces left the result can be looked up
+//! (see `tables`). Then there is nothing left to search.
+//!
 //! Pondering: while the opponent thinks, search the position after the
 //! reply we expect. The clock doesn't count until they really play it
 //! ("ponderhit"). The time limits then apply as if the search had been on
@@ -144,8 +147,8 @@
 //! answer comes at once. If they play something else, the search is thrown
 //! away, but what it found is still in the table.
 
-use std::sync::LazyLock;
 use std::sync::atomic::{self, AtomicBool};
+use std::sync::{Arc, LazyLock};
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -156,6 +159,7 @@ use crate::movegen::{ByKind, KingDanger, Threats};
 use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::{gains, loses_material};
+use crate::tables::{self, Tables};
 use crate::time::{Outlook, TimeBudget};
 use crate::tt::{Bound, Entry, TranspositionTable};
 use crate::types::{Color, PieceKind, Square};
@@ -171,6 +175,11 @@ const INFINITY: i32 = 32_000;
 /// Any score this far from zero must be a mate (no position is worth
 /// that much material).
 pub(crate) const MATE_THRESHOLD: i32 = MATE - 1_000;
+
+/// Score for a position that is won according to the endgame tables, minus
+/// one point per ply like a mate. Any score this far from zero is certain.
+const TABLE_WIN: i32 = MATE_THRESHOLD - 1;
+pub(crate) const CERTAIN: i32 = TABLE_WIN - 1_000;
 
 /// Deepest ply the killer table has room for. The main search never gets
 /// near it, but it keeps the indexing safe.
@@ -190,6 +199,10 @@ pub const MAX_DEPTH: u32 = 64;
 /// The table doesn't know how close the fifty-move rule is, so from this
 /// halfmove clock on its scores are not trusted.
 const TT_MAX_CLOCK: u32 = 80;
+
+/// Results from the endgame tables are kept as if they had been searched this
+/// much deeper.
+const TABLES_DEPTH: i32 = 6;
 
 /// Null-move pruning starts this many plies above the leaves.
 const NULL_MOVE_MIN_DEPTH: i32 = 2;
@@ -432,6 +445,8 @@ pub struct Memory {
     pub table: TranspositionTable,
     pub history: History,
     pub correction: Correction,
+    /// The endgame tables, if there are any.
+    pub tables: Option<Arc<Tables>>,
 }
 
 impl Memory {
@@ -441,6 +456,7 @@ impl Memory {
             table: TranspositionTable::new(megabytes),
             history: History::experienced(),
             correction: Correction::new(),
+            tables: None,
         }
     }
 
@@ -467,6 +483,8 @@ struct SearchState<'a> {
     tt: &'a mut TranspositionTable,
     limits: Limits,
     control: &'a Control,
+    /// The endgame tables, if they are used in this search.
+    tables: Option<&'a Tables>,
     /// The time spent pondering is already enough, so the move can be
     /// played as soon as it's our turn.
     enough: bool,
@@ -529,6 +547,7 @@ impl<'a> SearchState<'a> {
             tt: &mut memory.table,
             limits,
             control,
+            tables: memory.tables.as_deref(),
             enough: false,
             stopped: false,
             keys,
@@ -635,10 +654,37 @@ impl<'a> SearchState<'a> {
     }
 }
 
+/// The score of the position at `ply` according to the endgame tables, and
+/// whether it is exact. A win may also be a mate, which is worth more.
+///
+/// The tables assume that the fifty-move clock starts now. Sooner or later
+/// every line gets to a capture or a pawn move, so it's enough to ask then.
+fn from_tables(board: &Board, ply: i32, state: &SearchState) -> Option<(i32, Bound)> {
+    let tables = state.tables?;
+    if board.halfmove_clock != 0 || !tables.cover(board) {
+        return None;
+    }
+    Some(match tables.outcome(board)? {
+        tables::WIN => (TABLE_WIN - ply, Bound::Lower),
+        tables::LOSS => (-TABLE_WIN + ply, Bound::Upper),
+        _ => (0, Bound::Exact),
+    })
+}
+
 /// Fifty moves by each side without a capture or pawn move. Checkmate on
 /// the last of them still wins, so check for that first.
 fn fifty_moves(board: &Board) -> bool {
     board.halfmove_clock >= 100
+}
+
+/// Whether any position since the last capture or pawn move, with the one on
+/// the board, has come up twice. `earlier` holds the keys before that one.
+fn has_repeated(board: &Board, earlier: &[u64]) -> bool {
+    let since = earlier.len().saturating_sub(board.halfmove_clock as usize);
+    let mut keys = earlier[since..].to_vec();
+    keys.push(board.hash());
+    keys.sort_unstable();
+    !keys.is_sorted_by(|a, b| a < b)
 }
 
 /// Best move at exactly `depth` plies, however long it takes.
@@ -680,13 +726,22 @@ pub fn deepen(
     control: &Control,
     mut report: impl FnMut(&SearchResult),
 ) -> SearchResult {
-    let moves = board.legal_moves();
+    let mut moves = board.legal_moves();
     if moves.is_empty() {
         return no_moves(board);
     }
     memory.table.new_search();
     memory.history.new_search();
     let mut state = SearchState::new(board, earlier, limits, memory, control);
+    // If the endgame tables know this position, only look at the moves that
+    // keep the result. From there on every win looks the same to the tables,
+    // but the search can tell which one is closer.
+    if let Some(tables) = state.tables
+        && let Some(best) = tables.best_moves(board, has_repeated(board, earlier))
+    {
+        moves.retain(|mv| best.contains(&mv));
+        state.tables = None;
+    }
 
     // The search for the last move usually has a good guess already. If
     // not even depth 1 gets anywhere, that or any other legal move beats
@@ -1066,6 +1121,19 @@ fn alpha_beta(
         return 0;
     }
 
+    // With only a few pieces left the result may be known.
+    if whole && let Some((score, bound)) = from_tables(board, ply, state) {
+        let entry = Entry {
+            best_move: None,
+            score,
+            depth: depth + TABLES_DEPTH,
+            bound,
+            eval: known_eval,
+        };
+        state.tt.put(key, ply, entry);
+        return score;
+    }
+
     // In check the evaluation says little, so there it isn't used. A score
     // in the table comes from a search, even if not one deep enough to be
     // the answer. So it is the better guess, unless it is only a limit on
@@ -1082,7 +1150,7 @@ fn alpha_beta(
     let last = state.before(ply)[0];
     let eval = network + state.correct(board, last);
     let likely = match known {
-        Some(entry) if !in_check && !is_mate(entry.score) => entry.refine(eval),
+        Some(entry) if !in_check && !is_certain(entry.score) => entry.refine(eval),
         _ => eval,
     };
 
@@ -1133,7 +1201,7 @@ fn alpha_beta(
         && whole
         && !main_line
         && !in_check
-        && !is_mate(beta)
+        && !is_certain(beta)
         && board.has_pieces(board.side_to_move)
         && let Some(score) =
             settle_early(board, danger, depth, beta, ply, estimate, &mut clues, state)
@@ -1221,7 +1289,7 @@ fn alpha_beta(
         // as every move so far gets us mated, skip nothing. See late move
         // pruning, futility, and losing moves at the top of the file.
         let usual_reduction = late_move_reduction(depth, count as usize, quiet);
-        if may_skip && count > 1 && best > -MATE_THRESHOLD {
+        if may_skip && count > 1 && best > -CERTAIN {
             // About how deep the move would be searched.
             let left = (depth - 1 - usual_reduction / PLY).max(0);
             if quiet && !in_check {
@@ -1270,7 +1338,7 @@ fn alpha_beta(
             && let Some(entry) = known
             && entry.bound != Bound::Upper
             && entry.depth + SINGULAR_MAX_AGE >= depth
-            && !is_mate(entry.score)
+            && !is_certain(entry.score)
         {
             let target = entry.score - SINGULAR_MARGIN * depth / 32;
             state.excluded = Some(mv);
@@ -1427,7 +1495,7 @@ fn alpha_beta(
             Bound::Upper => best < eval,
             _ => true,
         };
-        if wrong && !exact && !in_check && !is_mate(best) && best_move.is_none_or(is_quiet) {
+        if wrong && !exact && !in_check && !is_certain(best) && best_move.is_none_or(is_quiet) {
             state.correction.learn(board, last, best - eval, depth);
         }
         let entry = Entry {
@@ -1489,7 +1557,7 @@ fn settle_early(
     let safe = likely - REVERSE_FUTILITY_MARGIN * (depth - improving as i32);
     if depth <= REVERSE_FUTILITY_MAX_DEPTH
         && safe >= beta
-        && !is_mate(likely)
+        && !is_certain(likely)
         && (safe >= beta + REVERSE_FUTILITY_HANGING || !hanging())
     {
         // The evaluation is only a guess, so don't promise all of it.
@@ -1529,7 +1597,7 @@ fn settle_early(
         if score >= beta {
             // A mate after a pass isn't proven, because nobody has to
             // allow it when the other side really moves.
-            return Some(if is_mate(score) { beta } else { score });
+            return Some(if is_certain(score) { beta } else { score });
         }
         // Why not? If the answer was a capture, the piece there had better
         // move.
@@ -1672,7 +1740,7 @@ fn quiescence(
         let eval = network + state.correct(board, before[0]);
         hope = eval + CAPTURE_MARGIN;
         best = match known {
-            Some(entry) if !exact && !is_mate(entry.score) => entry.refine(eval),
+            Some(entry) if !exact && !is_certain(entry.score) => entry.refine(eval),
             _ => eval,
         };
         // Only looked at where it can make a difference, because it takes time.
@@ -1684,7 +1752,7 @@ fn quiescence(
         }
         if best >= beta {
             // The evaluation is only a guess, so don't promise all of it.
-            if !exact && !is_mate(best) && !is_mate(beta) {
+            if !exact && !is_certain(best) && !is_certain(beta) {
                 best = (3 * best + beta) / 4;
             }
             let entry = Entry {
@@ -1724,7 +1792,7 @@ fn quiescence(
     for i in 0..moves.len() {
         let mv = pick_best(&mut moves, &mut scores, i);
         // In check, skip nothing before there is a way out.
-        if !in_check || (best > -MATE_THRESHOLD && !exact) {
+        if !in_check || (best > -CERTAIN && !exact) {
             // The quiet moves come last, so these are all that's left.
             if is_quiet(mv) {
                 break;
@@ -1969,15 +2037,16 @@ fn victim_value(board: &Board, mv: Move) -> i32 {
     captured + promotion
 }
 
-/// Whether `score` stands for a mate, by either side.
-fn is_mate(score: i32) -> bool {
-    score.abs() >= MATE_THRESHOLD
+/// Whether `score` stands for a mate or a result from the endgame tables, by
+/// either side.
+fn is_certain(score: i32) -> bool {
+    score.abs() >= CERTAIN
 }
 
 /// Number of moves until mate if `score` is a mate score: positive when
 /// the side to move gives mate, negative when it gets mated.
 pub fn mate_in(score: i32) -> Option<i32> {
-    if !is_mate(score) {
+    if score.abs() < MATE_THRESHOLD {
         return None;
     }
     let plies = MATE - score.abs();

@@ -39,6 +39,7 @@ use crate::nnue;
 use crate::perft::divide;
 use crate::psqt::{MAX_PHASE, Score};
 use crate::search::{self, Control, Limits, Memory, SearchResult};
+use crate::tables::Tables;
 use crate::time::TimeBudget;
 use crate::tt::{self, TranspositionTable};
 use crate::types::{Color, Square};
@@ -97,6 +98,7 @@ pub fn run() {
                 println!("option name Ponder type check default false");
                 println!("option name OwnBook type check default true");
                 println!("option name BookFile type string default <empty>");
+                println!("option name SyzygyPath type string default <empty>");
                 println!("uciok");
             }
             ["isready"] => println!("readyok"),
@@ -138,7 +140,10 @@ pub fn run() {
                 match value.parse() {
                     Ok(megabytes) => {
                         stop(&mut running);
-                        *memory.lock().unwrap() = Memory::new(megabytes);
+                        let mut memory = memory.lock().unwrap();
+                        let tables = memory.tables.take();
+                        *memory = Memory::new(megabytes);
+                        memory.tables = tables;
                     }
                     Err(_) => println!("info string error: Hash must be a number"),
                 }
@@ -147,18 +152,25 @@ pub fn run() {
                 use_book = value.eq_ignore_ascii_case("true");
             }
             ["setoption", "name", name, "value", ..] if name.eq_ignore_ascii_case("bookfile") => {
-                // Not from `words`, because the path may have spaces.
-                let path = line
-                    .split_once(" value ")
-                    .map_or("", |(_, path)| path.trim());
-                if path.is_empty() || path == "<empty>" {
-                    book = Book::built_in();
-                } else {
-                    match Book::open(path) {
+                match path_in(line) {
+                    None => book = Book::built_in(),
+                    Some(path) => match Book::open(path) {
                         Ok(b) => book = b,
                         Err(e) => println!("info string error: can't read {path}: {e}"),
-                    }
+                    },
                 }
+            }
+            ["setoption", "name", name, "value", ..] if name.eq_ignore_ascii_case("syzygypath") => {
+                stop(&mut running);
+                let tables = path_in(line).map(Tables::open);
+                if let Some(tables) = &tables {
+                    println!(
+                        "info string found {} endgame tables with up to {} pieces",
+                        tables.count(),
+                        tables.largest()
+                    );
+                }
+                memory.lock().unwrap().tables = tables.map(Arc::new);
             }
             // No other options and no debug mode.
             ["setoption" | "debug", ..] => {}
@@ -184,6 +196,14 @@ pub fn run() {
             search.thread.join().ok();
         }
     }
+}
+
+/// The path in a "setoption" command, if it isn't empty. Not from the single
+/// words, because it may have spaces.
+fn path_in(line: &str) -> Option<&str> {
+    let (_, path) = line.split_once(" value ")?;
+    let path = path.trim();
+    (!path.is_empty() && path != "<empty>").then_some(path)
 }
 
 /// The current position, and how the game got there.
