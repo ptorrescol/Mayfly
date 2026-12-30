@@ -167,7 +167,7 @@ When a side has only its king left, the handwritten evaluation takes over, becau
 - Mobility: how many squares the pieces can go to
 - King safety: pawn cover and open files
 - The bishop pair, and rooks on open files
-- A bonus for driving a lone king to the edge, to win simple endings
+- A bonus for driving a lone king to the edge, to win simple endings, or for a bishop and a knight to the right corner. Endings that can't be won, such as with a single bishop, count as a draw
 
 Code: `eval.rs`, `psqt.rs`, `pawns.rs`, `mobility.rs`, `king.rs`
 

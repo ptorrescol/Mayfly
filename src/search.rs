@@ -495,6 +495,17 @@ impl<'a> SearchState<'a> {
         }
     }
 
+    /// What to add to that score, see `correction`. The handwritten
+    /// evaluation doesn't need it: that would only drown the small steps on
+    /// the way to a mate.
+    fn correct(&self, board: &Board, last: Option<Played>) -> i32 {
+        if knows_the_mate(board) {
+            0
+        } else {
+            self.correction.get(board, last)
+        }
+    }
+
     /// Whether the side to move at `ply` stands better than it did at its
     /// last turn, or the one before if it was in check then.
     fn improving(&self, ply: i32, eval: i32) -> bool {
@@ -1010,7 +1021,7 @@ fn alpha_beta(
         })
     };
     let last = state.before(ply)[0];
-    let eval = network + state.correction.get(board, last);
+    let eval = network + state.correct(board, last);
     let likely = match known {
         Some(entry) if !in_check && !is_mate(entry.score) => entry.refine(eval),
         _ => eval,
@@ -1505,7 +1516,7 @@ fn quiescence(
     if !in_check {
         network = network.or(known.and_then(|entry| entry.eval));
         let network = *network.get_or_insert_with(|| state.evaluate(board, ply));
-        let eval = network + state.correction.get(board, before[0]);
+        let eval = network + state.correct(board, before[0]);
         hope = eval + CAPTURE_MARGIN;
         best = match known {
             Some(entry) if !exact && !is_mate(entry.score) => entry.refine(eval),

@@ -70,22 +70,75 @@ const MOP_UP_EDGE: i32 = 10;
 /// Mop-up points for each step closer together the two kings are.
 const MOP_UP_KINGS: i32 = 20;
 
+/// The same for each step closer to a corner the bishop can attack, which
+/// is where a bishop and a knight have to mate.
+const MOP_UP_CORNER: i32 = 30;
+
 /// The bonus for `color` when the opponent has only the king left and
-/// `color` still has a rook or queen: drive that king to the edge, best
-/// of all into a corner, and bring our own king closer, because neither
-/// a rook nor a queen can mate without its help.
+/// `color` still has enough to mate: drive that king to the edge, best of
+/// all into a corner, and bring our own king closer, because the pieces
+/// can't mate without its help.
 fn mop_up(board: &Board, color: Color) -> i32 {
     let them = color.flip();
     if board.color(them).count() > 1 {
         return 0;
     }
-    let majors = board.pieces(color, PieceKind::Rook) | board.pieces(color, PieceKind::Queen);
-    if majors.is_empty() {
-        return 0;
-    }
     let ours = board.king_square(color);
     let theirs = board.king_square(them);
-    MOP_UP_EDGE * centre_distance(theirs) + MOP_UP_KINGS * (14 - distance(ours, theirs))
+    let closer = MOP_UP_KINGS * (14 - distance(ours, theirs));
+    let count = |kind| board.pieces(color, kind).count();
+    if count(PieceKind::Rook) + count(PieceKind::Queen) > 0 || count(PieceKind::Bishop) > 1 {
+        MOP_UP_EDGE * centre_distance(theirs) + closer
+    } else if count(PieceKind::Bishop) == 1 && count(PieceKind::Knight) > 0 {
+        let bishop = board.pieces(color, PieceKind::Bishop).lsb().unwrap();
+        let to_corner = if is_light(bishop) {
+            // a8 or h1.
+            corner_distance(theirs, 0, 7).min(corner_distance(theirs, 7, 0))
+        } else {
+            corner_distance(theirs, 0, 0).min(corner_distance(theirs, 7, 7))
+        };
+        MOP_UP_CORNER * (7 - to_corner) + closer
+    } else {
+        0
+    }
+}
+
+fn is_light(sq: Square) -> bool {
+    (sq.file() + sq.rank()) % 2 == 1
+}
+
+/// King moves from `sq` to a corner.
+fn corner_distance(sq: Square, file: u8, rank: u8) -> i32 {
+    sq.file().abs_diff(file).max(sq.rank().abs_diff(rank)) as i32
+}
+
+/// Whether `color`, facing a lone king, can't win however far ahead it is:
+/// a single bishop or knight can't mate, and neither can two knights if the
+/// other side defends. Nor does a bishop help a pawn on the edge if it
+/// can't attack the corner where that promotes, once the king is there.
+fn cannot_win(board: &Board, color: Color) -> bool {
+    let count = |kind| board.pieces(color, kind).count();
+    if count(PieceKind::Rook) + count(PieceKind::Queen) > 0 {
+        return false;
+    }
+    let (knights, bishops) = (count(PieceKind::Knight), count(PieceKind::Bishop));
+    let pawns = board.pieces(color, PieceKind::Pawn);
+    if pawns.is_empty() {
+        return knights + bishops <= 1 || (bishops == 0 && knights == 2);
+    }
+    let edge = [0, 7]
+        .into_iter()
+        .find(|&f| (pawns & !Bitboard::file(f)).is_empty());
+    let Some(file) = edge else { return false };
+    let corner = Square::from_coords(file, if color == Color::White { 7 } else { 0 });
+    let helps = |bishop| is_light(bishop) == is_light(corner);
+    let theirs = board.king_square(color.flip());
+    knights == 0
+        && !board
+            .pieces(color, PieceKind::Bishop)
+            .into_iter()
+            .any(helps)
+        && corner_distance(theirs, corner.file(), corner.rank()) <= 1
 }
 
 /// Steps along ranks and files from the nearest of the four centre
@@ -108,6 +161,12 @@ fn phase(board: &Board) -> i32 {
 
 /// The score of the position from the side to move's point of view.
 pub fn evaluate(board: &Board) -> i32 {
+    for color in Color::ALL {
+        // The other side can't win either, so it's a draw.
+        if board.color(color.flip()).count() == 1 && cannot_win(board, color) {
+            return 0;
+        }
+    }
     let pawns = pawn_structure(board, Color::White) - pawn_structure(board, Color::Black);
     let moves = mobility(board, Color::White) - mobility(board, Color::Black);
     let kings = pawn_cover(board, Color::White) - pawn_cover(board, Color::Black);
@@ -188,6 +247,33 @@ pub mod tests {
     }
 
     #[test]
+    fn draws_against_a_lone_king() {
+        let score = |fen: &str| evaluate(&Board::from_fen(fen).unwrap());
+        // One minor piece, and two knights.
+        assert_eq!(score("8/8/4k3/8/8/2B5/8/4K3 w - - 0 1"), 0);
+        assert_eq!(score("8/8/4k3/8/8/2N5/8/4K3 b - - 0 1"), 0);
+        assert_eq!(score("8/8/4k3/8/8/2NN4/8/4K3 w - - 0 1"), 0);
+        // Two bishops, and a bishop and a knight, do win.
+        assert!(score("8/8/4k3/8/8/2BB4/8/4K3 w - - 0 1") > 300);
+        assert!(score("8/8/4k3/8/8/2BN4/8/4K3 w - - 0 1") > 300);
+        // A dark-squared bishop can't help a pawn to a8, unless the king is
+        // too far away to stop it.
+        assert_eq!(score("1k6/8/8/P7/8/2B5/8/4K3 w - - 0 1"), 0);
+        assert!(score("8/8/8/P7/8/2B2k2/8/4K3 w - - 0 1") > 100);
+        assert!(score("1k6/8/8/P7/8/3B4/8/4K3 w - - 0 1") > 100);
+        assert_eq!(score("4k3/8/8/2b5/7p/8/6K1/8 b - - 0 1"), 0);
+    }
+
+    #[test]
+    fn bishop_and_knight_mate_in_the_right_corner() {
+        let score = |fen: &str| evaluate(&Board::from_fen(fen).unwrap());
+        // The bishop is on dark squares, and so are a1 and h8.
+        let right = score("7k/8/5K2/8/8/2B5/3N4/8 w - - 0 1");
+        let wrong = score("k7/8/2K5/8/8/2B5/3N4/8 w - - 0 1");
+        assert!(right > wrong + 100, "{right} {wrong}");
+    }
+
+    #[test]
     fn startpos_is_zero() {
         let b = Board::startpos();
         assert_eq!(evaluate(&b), 0);
@@ -237,8 +323,8 @@ pub mod tests {
     #[test]
     fn piece_square_tables_point_the_right_way() {
         // Knight on the rim is worse than in the centre.
-        let rim = "4k3/8/8/8/N7/8/8/4K3 w - - 0 1";
-        let centre = "4k3/8/8/8/3N4/8/8/4K3 w - - 0 1";
+        let rim = "4k3/4p3/8/8/N7/8/4P3/4K3 w - - 0 1";
+        let centre = "4k3/4p3/8/8/3N4/8/4P3/4K3 w - - 0 1";
         assert!(eval_fen(centre) > eval_fen(rim));
         // An advanced pawn is worth more than one at home.
         let home = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
