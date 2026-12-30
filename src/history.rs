@@ -35,7 +35,7 @@
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::moves::Move;
-use crate::types::Color;
+use crate::types::{Color, Square};
 
 /// Scores stay between minus this and this.
 const LIMIT: i32 = 16_384;
@@ -71,6 +71,11 @@ impl Played {
 
     /// How many there are.
     pub const COUNT: usize = PLAYED;
+
+    /// Where the piece went.
+    pub fn to(self) -> Square {
+        Square::new((self.0 % 64) as u8)
+    }
 
     /// Its number, below `COUNT`.
     pub fn index(self) -> usize {

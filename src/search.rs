@@ -242,6 +242,10 @@ const EXCHANGE_CAPTURE: i32 = 90;
 /// this far below alpha.
 const CAPTURE_MARGIN: i32 = 150;
 
+/// It tries this many captures, and after that only the ones that take back
+/// what the opponent has just moved.
+const QUIESCENCE_MOVES: usize = 2;
+
 /// A position without a best move in the table is searched one ply less
 /// deep from this depth on.
 const NO_MOVE_MIN_DEPTH: i32 = 4;
@@ -1475,10 +1479,10 @@ static LOGARITHMS: LazyLock<[f32; 256]> =
 /// There is no depth limit: every capture removes a piece, so capture
 /// sequences always run out.
 ///
-/// Two kinds of capture are skipped. The ones that lose material, so a
+/// Three kinds of capture are skipped. The ones that lose material, so a
 /// sacrifice that works is only seen by the main search, a little later.
-/// And the ones that win too little to reach alpha, even with something
-/// extra on top.
+/// The ones that win too little to reach alpha, even with something extra on
+/// top. And the third best and later ones, unless they take back.
 ///
 /// `network` is what the network says about `board`, if the caller knows.
 fn quiescence(
@@ -1585,6 +1589,16 @@ fn quiescence(
             let most = hope + victim_value(board, mv);
             if !in_check && !exact && most <= alpha && mv.promoted_to().is_none() {
                 best = best.max(most);
+                continue;
+            }
+            // After the most promising ones, only take back.
+            let takes_back = before[0].is_some_and(|last| last.to() == mv.to());
+            if !in_check
+                && !exact
+                && i >= QUIESCENCE_MOVES
+                && !takes_back
+                && mv.promoted_to().is_none()
+            {
                 continue;
             }
             // Whoever would lose material by capturing just doesn't.
