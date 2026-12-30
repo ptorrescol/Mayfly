@@ -1236,6 +1236,11 @@ fn alpha_beta(
             if quiet_check || in_check {
                 reduction -= PLY;
             }
+            // If the table expects a capture, something is hanging, and a
+            // quiet move probably misses the point.
+            if quiet && first.is_some_and(|mv| !is_quiet(mv)) {
+                reduction += PLY;
+            }
             if quiet {
                 reduction -= history * PLY / LMR_HISTORY;
                 if scores[i] >= KILLER_2 {
