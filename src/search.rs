@@ -234,7 +234,7 @@ const FUTILITY_MARGIN: i32 = 45;
 const FUTILITY_HISTORY_DIVISOR: i32 = 131;
 
 /// Late move pruning is used up to this many plies above the leaves.
-const LATE_MOVE_MAX_DEPTH: i32 = 4;
+const LATE_MOVE_MAX_DEPTH: i32 = 8;
 
 /// For that, this many moves plus so many times the depth squared are
 /// looked at, divided by the last number when not improving.
