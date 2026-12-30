@@ -276,6 +276,12 @@ const LMR_NOT_IMPROVING: i32 = 512;
 const LMR_MAIN_LINE: i32 = 1_536;
 const LMR_CHECK: i32 = 400;
 
+/// How much more for captures that lose material, and how much less for every
+/// centipawn that the network's score is corrected by, up to a maximum.
+const LMR_LOSING_CAPTURE: i32 = 768;
+const LMR_DOUBT: i32 = 6;
+const LMR_DOUBT_MAX: i32 = 700;
+
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
 const LMR_HISTORY: i32 = 10_000;
@@ -1255,6 +1261,9 @@ fn alpha_beta(
         let mut score = -INFINITY;
         if !exact && depth >= LMR_MIN_DEPTH && count > 1 + main_line as i32 {
             let mut reduction = usual_reduction;
+            // Where the network is often wrong, look a little closer.
+            let doubt = state.correct(board, last).abs();
+            reduction -= (doubt * LMR_DOUBT).min(LMR_DOUBT_MAX);
             if !estimate.improving {
                 reduction += LMR_NOT_IMPROVING;
             }
@@ -1284,6 +1293,9 @@ fn alpha_beta(
                     reduction -= PLY;
                 }
             } else {
+                if scores[i] < 0 {
+                    reduction += LMR_LOSING_CAPTURE;
+                }
                 let history = state.history.capture_score(board, mv);
                 reduction -= history * PLY / LMR_CAPTURE_HISTORY;
             }
