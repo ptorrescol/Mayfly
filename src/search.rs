@@ -457,7 +457,8 @@ struct SearchState<'a> {
     /// How many plies less deeply than planned each move of that line is
     /// being searched.
     reduced: [i32; PLAYED_SIZE],
-    /// The static score at each ply of that line, None in check.
+    /// The best guess at the score at each ply of that line, before any
+    /// move was tried. None in check.
     evals: [Option<i32>; PLAYED_SIZE],
     /// How many positions at each ply had a move that reached beta, since
     /// the search last entered the position two plies before.
@@ -1053,7 +1054,7 @@ fn alpha_beta(
         _ => eval,
     };
 
-    state.evals[ply as usize] = (!in_check).then_some(eval);
+    state.evals[ply as usize] = (!in_check).then_some(likely);
     let estimate = Estimate {
         network,
         at_first: eval,
