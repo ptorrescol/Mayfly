@@ -31,6 +31,15 @@ impl Move {
         Move(from.index() as u16 | (to.index() as u16) << 6 | flag << 12)
     }
 
+    /// The move as a plain number, and back.
+    pub const fn to_bits(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_bits(bits: u16) -> Move {
+        Move(bits)
+    }
+
     /// A promotion to `kind` (knight, bishop, rook or queen).
     pub fn promotion(from: Square, to: Square, kind: PieceKind, capture: bool) -> Move {
         let base = if capture {

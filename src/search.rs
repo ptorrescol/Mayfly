@@ -143,7 +143,8 @@
 //! away, but what it found is still in the table.
 
 use std::sync::LazyLock;
-use std::sync::atomic::{self, AtomicBool};
+use std::sync::atomic::{self, AtomicBool, AtomicU64};
+use std::thread;
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -414,11 +415,31 @@ impl Control {
     }
 }
 
+/// The most threads that can search together.
+pub const MAX_THREADS: usize = 256;
+
 /// What is kept from one search to the next, until a new game starts.
 pub struct Memory {
+    /// Shared by all the threads.
     pub table: TranspositionTable,
-    pub history: History,
-    pub correction: Correction,
+    /// One for each thread. The first is the one that plays the move.
+    threads: Vec<Learnt>,
+}
+
+/// What a thread has learnt about moves and about the network's errors.
+/// Each keeps its own, so that they don't wait for each other.
+struct Learnt {
+    history: History,
+    correction: Correction,
+}
+
+impl Learnt {
+    fn new() -> Learnt {
+        Learnt {
+            history: History::new(),
+            correction: Correction::new(),
+        }
+    }
 }
 
 impl Memory {
@@ -426,16 +447,30 @@ impl Memory {
     pub fn new(megabytes: usize) -> Memory {
         Memory {
             table: TranspositionTable::new(megabytes),
-            history: History::new(),
-            correction: Correction::new(),
+            threads: vec![Learnt::new()],
         }
+    }
+
+    /// How many threads search together from now on.
+    pub fn set_threads(&mut self, count: usize) {
+        self.threads
+            .resize_with(count.clamp(1, MAX_THREADS), Learnt::new);
+    }
+
+    /// Changes the size of the table, which empties it.
+    pub fn set_table_size(&mut self, megabytes: usize) {
+        // Give the old one back first, so that both never exist at once.
+        self.table = TranspositionTable::new(1);
+        self.table = TranspositionTable::new(megabytes);
     }
 
     /// Forgets everything, for a new game.
     pub fn clear(&mut self) {
         self.table.clear();
-        self.history.clear();
-        self.correction.clear();
+        for learnt in &mut self.threads {
+            learnt.history.clear();
+            learnt.correction.clear();
+        }
     }
 }
 
@@ -451,7 +486,7 @@ struct SearchState<'a> {
     /// The move played at each ply of the line being searched, None for a
     /// pass.
     played: [Option<Played>; PLAYED_SIZE],
-    tt: &'a mut TranspositionTable,
+    tt: &'a TranspositionTable,
     limits: Limits,
     control: &'a Control,
     /// The time spent pondering is already enough, so the move can be
@@ -482,6 +517,9 @@ struct SearchState<'a> {
     /// How many positions at each ply had a move that reached beta, since
     /// the search last entered the position two plies before.
     cutoffs: [i32; PLAYED_SIZE],
+    /// Where to tell the first thread how many positions were visited, for
+    /// the others.
+    count: Option<&'a AtomicU64>,
 }
 
 /// When one side has only its king left, the handwritten evaluation knows
@@ -500,7 +538,8 @@ impl<'a> SearchState<'a> {
         board: &Board,
         earlier: &[u64],
         limits: Limits,
-        memory: &'a mut Memory,
+        tt: &'a TranspositionTable,
+        learnt: &'a mut Learnt,
         control: &'a Control,
     ) -> SearchState<'a> {
         let mut keys = Vec::with_capacity(earlier.len() + MAX_PLY);
@@ -509,11 +548,11 @@ impl<'a> SearchState<'a> {
         SearchState {
             nodes: 0,
             killers: [[None; 2]; MAX_PLY],
-            history: &mut memory.history,
-            correction: &mut memory.correction,
+            history: &mut learnt.history,
+            correction: &mut learnt.correction,
             excluded: None,
             played: [None; PLAYED_SIZE],
-            tt: &mut memory.table,
+            tt,
             limits,
             control,
             enough: false,
@@ -527,6 +566,7 @@ impl<'a> SearchState<'a> {
             reduced: [0; PLAYED_SIZE],
             evals: [None; PLAYED_SIZE],
             cutoffs: [0; PLAYED_SIZE],
+            count: None,
         }
     }
 
@@ -570,10 +610,13 @@ impl<'a> SearchState<'a> {
     /// if the search has to stop.
     fn visit(&mut self) -> bool {
         self.nodes += 1;
-        if self.nodes.is_multiple_of(CLOCK_INTERVAL)
-            && (self.control.stopped() || self.out_of_time())
-        {
-            self.stopped = true;
+        if self.nodes.is_multiple_of(CLOCK_INTERVAL) {
+            if self.control.stopped() || self.out_of_time() {
+                self.stopped = true;
+            }
+            if let Some(count) = self.count {
+                count.store(self.nodes, atomic::Ordering::Relaxed);
+            }
         }
         if self.limits.nodes.is_some_and(|max| self.nodes >= max) {
             self.stopped = true;
@@ -659,6 +702,13 @@ pub fn search_timed(board: &Board, max_depth: u32, budget: TimeBudget) -> Search
 /// recognise repetitions. `memory` is what earlier searches found, or an
 /// empty one. `control` is looked at a few times per millisecond. `report`
 /// is called after every depth.
+///
+/// With several threads they all search the same position at once. What
+/// keeps them from doing the same work is the shared table: when one gets to
+/// a position that another has finished, the answer is already there. And
+/// because they never run at quite the same speed, they soon look at
+/// different moves. The first thread watches the clock and has the final
+/// word on the move. The others only stop when it does.
 pub fn deepen(
     board: &Board,
     earlier: &[u64],
@@ -672,8 +722,54 @@ pub fn deepen(
         return no_moves(board);
     }
     memory.table.new_search();
-    memory.history.new_search();
-    let mut state = SearchState::new(board, earlier, limits, memory, control);
+    for learnt in &mut memory.threads {
+        learnt.history.new_search();
+    }
+    let table = &memory.table;
+    let (first, helpers) = memory.threads.split_first_mut().unwrap();
+    if helpers.is_empty() {
+        let state = SearchState::new(board, earlier, limits, table, first, control);
+        return deepen_alone(board, &moves, state, report);
+    }
+
+    let helping = Control::new();
+    let helped: Vec<AtomicU64> = helpers.iter().map(|_| AtomicU64::new(0)).collect();
+    let with_helpers = |mut result: SearchResult| {
+        let extra: u64 = helped
+            .iter()
+            .map(|n| n.load(atomic::Ordering::Relaxed))
+            .sum();
+        result.nodes += extra;
+        result
+    };
+    thread::scope(|scope| {
+        for (learnt, count) in helpers.iter_mut().zip(&helped) {
+            let (moves, helping) = (&moves, &helping);
+            scope.spawn(move || {
+                let limits = Limits {
+                    exact: limits.exact,
+                    ..Limits::depth(MAX_DEPTH)
+                };
+                let mut state = SearchState::new(board, earlier, limits, table, learnt, helping);
+                state.count = Some(count);
+                deepen_alone(board, moves, state, |_| {});
+            });
+        }
+        let state = SearchState::new(board, earlier, limits, table, first, control);
+        let result = deepen_alone(board, &moves, state, |r| report(&with_helpers(*r)));
+        helping.stop.store(true, atomic::Ordering::Relaxed);
+        with_helpers(result)
+    })
+}
+
+/// What a single thread does.
+fn deepen_alone(
+    board: &Board,
+    moves: &[Move],
+    mut state: SearchState,
+    mut report: impl FnMut(&SearchResult),
+) -> SearchResult {
+    let (limits, control) = (state.limits, state.control);
 
     // The search for the last move usually has a good guess already. If
     // not even depth 1 gets anywhere, that or any other legal move beats
@@ -696,7 +792,7 @@ pub fn deepen(
     let mut always_best = true;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
         state.root_depth = depth as i32;
-        let found = search_root(board, &moves, best, depth as i32, &mut state);
+        let found = search_root(board, moves, best, depth as i32, &mut state);
         if state.stopped {
             // The best move of the last depth is tried first, so anything
             // found in an unfinished one is at least as good.
@@ -903,7 +999,14 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
         exact: true,
         ..Limits::depth(depth)
     };
-    let mut state = SearchState::new(board, &[], limits, &mut memory, &UNDISTURBED);
+    let mut state = SearchState::new(
+        board,
+        &[],
+        limits,
+        &memory.table,
+        &mut memory.threads[0],
+        &UNDISTURBED,
+    );
     state.nodes += 1;
     let depth = depth.max(1);
     let mut best = RootBest {
@@ -1915,7 +2018,15 @@ mod tests {
     /// The score the search uses at the root.
     fn evaluate(board: &Board) -> i32 {
         let mut memory = Memory::new(1);
-        SearchState::new(board, &[], Limits::depth(1), &mut memory, &UNDISTURBED).evaluate(board, 0)
+        SearchState::new(
+            board,
+            &[],
+            Limits::depth(1),
+            &memory.table,
+            &mut memory.threads[0],
+            &UNDISTURBED,
+        )
+        .evaluate(board, 0)
     }
 
     fn best(fen: &str, depth: u32) -> (String, i32) {
@@ -2022,7 +2133,14 @@ mod tests {
         // quiescence is just the evaluation.
         let quiet = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
         let mut memory = Memory::new(1);
-        let mut state = SearchState::new(&quiet, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
+        let mut state = SearchState::new(
+            &quiet,
+            &[],
+            Limits::depth(1),
+            &memory.table,
+            &mut memory.threads[0],
+            &UNDISTURBED,
+        );
         assert_eq!(
             quiescence(
                 &quiet,
@@ -2040,7 +2158,14 @@ mod tests {
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
         let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
-        let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
+        let mut state = SearchState::new(
+            &b,
+            &[],
+            Limits::depth(1),
+            &memory.table,
+            &mut memory.threads[0],
+            &UNDISTURBED,
+        );
         let q = quiescence(
             &b,
             &b.king_danger(),
@@ -2090,7 +2215,14 @@ mod tests {
                 let mv = ab.best_move.unwrap();
                 let mut next = b.clone();
                 next.make_move(mv);
-                let mut state = SearchState::new(&b, &[], limits, &mut memory, &UNDISTURBED);
+                let mut state = SearchState::new(
+                    &b,
+                    &[],
+                    limits,
+                    &memory.table,
+                    &mut memory.threads[0],
+                    &UNDISTURBED,
+                );
                 state.accumulators.make_move(0, &b, mv);
                 let score = -negamax(&next, depth - 1, 1, &mut state);
                 assert_eq!(score, nm.score, "{fen} depth {depth} {mv}");
@@ -2141,7 +2273,14 @@ mod tests {
     fn is_repetition(fen: &str, moves: &str, root_ply: usize) -> bool {
         let (board, keys) = play(fen, moves);
         let mut memory = Memory::new(1);
-        let mut state = SearchState::new(&board, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
+        let mut state = SearchState::new(
+            &board,
+            &[],
+            Limits::depth(1),
+            &memory.table,
+            &mut memory.threads[0],
+            &UNDISTURBED,
+        );
         state.root = root_ply;
         let ply = (keys.len() - root_ply) as i32;
         state.keys = keys;
@@ -2268,6 +2407,33 @@ mod tests {
             board.legal_moves().is_empty() && board.in_check(),
             "{}",
             board.to_fen()
+        );
+    }
+
+    #[test]
+    fn several_threads() {
+        let b =
+            Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
+                .unwrap();
+        let mut memory = Memory::new(1);
+        for threads in [3, 2, 1, 4] {
+            memory.set_threads(threads);
+            // More threads than cores must work too, and none may be left
+            // behind when the first one is done.
+            for _ in 0..5 {
+                let mut depths = 0;
+                let limits = Limits::depth(7);
+                let r = deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| depths += 1);
+                assert_eq!((r.depth, depths), (7, 7));
+                assert!(b.legal_moves().contains(&r.best_move.unwrap()));
+            }
+        }
+        // A mate is still a mate.
+        let b = Board::from_fen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1").unwrap();
+        let r = deepen(&b, &[], Limits::depth(5), &mut memory, &UNDISTURBED, |_| {});
+        assert_eq!(
+            (r.score, r.best_move.unwrap().to_string()),
+            (MATE - 1, "a1a8".to_string())
         );
     }
 

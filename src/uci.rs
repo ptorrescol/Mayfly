@@ -93,6 +93,10 @@ pub fn run() {
                     tt::DEFAULT_MB,
                     tt::MAX_MB
                 );
+                println!(
+                    "option name Threads type spin default 1 min 1 max {}",
+                    search::MAX_THREADS
+                );
                 // Only tells the GUI that we can. It decides when to ponder.
                 println!("option name Ponder type check default false");
                 println!("option name OwnBook type check default true");
@@ -138,9 +142,18 @@ pub fn run() {
                 match value.parse() {
                     Ok(megabytes) => {
                         stop(&mut running);
-                        *memory.lock().unwrap() = Memory::new(megabytes);
+                        memory.lock().unwrap().set_table_size(megabytes);
                     }
                     Err(_) => println!("info string error: Hash must be a number"),
+                }
+            }
+            ["setoption", "name", name, "value", value] if name.eq_ignore_ascii_case("threads") => {
+                match value.parse() {
+                    Ok(count) => {
+                        stop(&mut running);
+                        memory.lock().unwrap().set_threads(count);
+                    }
+                    Err(_) => println!("info string error: Threads must be a number"),
                 }
             }
             ["setoption", "name", name, "value", value] if name.eq_ignore_ascii_case("ownbook") => {

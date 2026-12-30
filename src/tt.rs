@@ -12,6 +12,12 @@
 //! The evaluation of the position is kept as well. Even when the result
 //! can't be used, because a deeper search is needed now, that saves asking
 //! the network again.
+//!
+//! When several threads search together, this table is how they share what
+//! they find. They read and write it at the same time without waiting for
+//! each other, see `SharedSlot`.
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::moves::Move;
 use crate::search::MATE_THRESHOLD;
@@ -36,7 +42,18 @@ pub enum Bound {
     Upper,
 }
 
-/// 16 bytes, so four of them fit in a cache line.
+impl Bound {
+    fn from_bits(bits: u8) -> Bound {
+        match bits {
+            1 => Bound::None,
+            2 => Bound::Exact,
+            3 => Bound::Lower,
+            4 => Bound::Upper,
+            _ => Bound::Empty,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Slot {
     /// The last 48 bits of the hash. The first 16 are not missed: there
@@ -55,6 +72,46 @@ struct Slot {
 }
 
 const NO_EVAL: i16 = i16::MIN;
+
+/// A slot the way it lies in memory: two numbers of 8 bytes, which the
+/// processor always reads and writes whole. The first has the key and the
+/// evaluation, the second everything else.
+///
+/// Another thread may write the same slot between our two numbers, and
+/// then they don't belong together. To notice that, the first is stored
+/// mixed (XOR) with the second. If they come from different writes, the
+/// key that comes out is garbage and doesn't match the position.
+#[derive(Default)]
+struct SharedSlot([AtomicU64; 2]);
+
+impl SharedSlot {
+    fn load(&self) -> Slot {
+        let data = self.0[1].load(Relaxed);
+        let first = self.0[0].load(Relaxed) ^ data;
+        Slot {
+            key: short_key(first),
+            eval: (first >> 48) as i16,
+            mv: Move::from_bits(data as u16),
+            score: (data >> 16) as i16,
+            depth: (data >> 32) as u8,
+            bound: Bound::from_bits((data >> 40) as u8),
+            age: (data >> 48) as u8,
+        }
+    }
+
+    fn store(&self, slot: Slot) {
+        let [a, b, c] = slot.key;
+        let first =
+            a as u64 | (b as u64) << 16 | (c as u64) << 32 | (slot.eval as u16 as u64) << 48;
+        let data = slot.mv.to_bits() as u64
+            | (slot.score as u16 as u64) << 16
+            | (slot.depth as u64) << 32
+            | (slot.bound as u64) << 40
+            | (slot.age as u64) << 48;
+        self.0[0].store(first ^ data, Relaxed);
+        self.0[1].store(data, Relaxed);
+    }
+}
 
 fn short_key(key: u64) -> [u16; 3] {
     [key as u16, (key >> 16) as u16, (key >> 32) as u16]
@@ -98,23 +155,31 @@ impl Entry {
     }
 }
 
+fn empty(count: usize) -> Vec<SharedSlot> {
+    std::iter::repeat_with(SharedSlot::default)
+        .take(count)
+        .collect()
+}
+
 pub struct TranspositionTable {
-    slots: Vec<Slot>,
+    slots: Vec<SharedSlot>,
     age: u8,
 }
 
 impl TranspositionTable {
     pub fn new(megabytes: usize) -> TranspositionTable {
-        let count = megabytes.clamp(1, MAX_MB) * 1024 * 1024 / size_of::<Slot>();
+        let count = megabytes.clamp(1, MAX_MB) * 1024 * 1024 / size_of::<SharedSlot>();
         TranspositionTable {
-            slots: vec![Slot::default(); count],
+            slots: empty(count),
             age: 0,
         }
     }
 
     /// Forgets everything, for a new game.
     pub fn clear(&mut self) {
-        self.slots.fill(Slot::default());
+        for slot in &mut self.slots {
+            *slot = SharedSlot::default();
+        }
         self.age = 0;
     }
 
@@ -137,7 +202,7 @@ impl TranspositionTable {
         #[cfg(target_arch = "x86_64")]
         {
             use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            let slot: *const Slot = &self.slots[self.index(key)];
+            let slot: *const SharedSlot = &self.slots[self.index(key)];
             // Safe because it changes nothing and every x86-64 processor
             // can do it.
             unsafe { _mm_prefetch::<_MM_HINT_T0>(slot.cast()) };
@@ -148,7 +213,7 @@ impl TranspositionTable {
 
     /// `ply` is the distance from the root, see `score_to_table`.
     pub fn get(&self, key: u64, ply: i32) -> Option<Entry> {
-        let slot = &self.slots[self.index(key)];
+        let slot = self.slots[self.index(key)].load();
         if slot.key != short_key(key) || slot.bound == Bound::Empty {
             return None;
         }
@@ -165,23 +230,22 @@ impl TranspositionTable {
     /// Often it turns out that it doesn't have to be, and then nothing else
     /// would be stored. Results of a search are worth more, so this only
     /// takes slots without one.
-    pub fn put_eval(&mut self, key: u64, eval: i32) {
-        let index = self.index(key);
-        let slot = &mut self.slots[index];
-        if matches!(slot.bound, Bound::Empty | Bound::None) {
-            *slot = Slot {
+    pub fn put_eval(&self, key: u64, eval: i32) {
+        let shared = &self.slots[self.index(key)];
+        if matches!(shared.load().bound, Bound::Empty | Bound::None) {
+            shared.store(Slot {
                 key: short_key(key),
                 eval: eval as i16,
                 bound: Bound::None,
                 ..Slot::default()
-            };
+            });
         }
     }
 
-    pub fn put(&mut self, key: u64, ply: i32, entry: Entry) {
+    pub fn put(&self, key: u64, ply: i32, entry: Entry) {
         let age = self.age;
-        let index = self.index(key);
-        let slot = &mut self.slots[index];
+        let shared = &self.slots[self.index(key)];
+        let slot = shared.load();
         // A deeper result of this search took more work, so it stays.
         if slot.age == age && slot.depth as i32 > entry.depth {
             return;
@@ -193,7 +257,7 @@ impl TranspositionTable {
             None if slot.key == short_key(key) => slot.mv,
             None => Move::default(),
         };
-        *slot = Slot {
+        shared.store(Slot {
             key: short_key(key),
             eval: entry.eval.map_or(NO_EVAL, |eval| eval as i16),
             mv,
@@ -201,7 +265,7 @@ impl TranspositionTable {
             depth: entry.depth as u8,
             bound: entry.bound,
             age,
-        };
+        });
     }
 }
 
@@ -254,7 +318,16 @@ mod tests {
 
     #[test]
     fn slots_are_small() {
-        assert_eq!(size_of::<Slot>(), 16);
+        assert_eq!(size_of::<SharedSlot>(), 16);
+    }
+
+    #[test]
+    fn notices_mixed_up_writes() {
+        let tt = TranspositionTable::new(1);
+        tt.put(42, 0, entry(5, 1, Bound::Exact));
+        // As if another thread had written its second number after ours.
+        tt.slots[tt.index(42)].0[1].fetch_xor(1 << 20, Relaxed);
+        assert!(tt.get(42, 0).is_none());
     }
 
     #[test]
@@ -281,7 +354,7 @@ mod tests {
 
     #[test]
     fn remembers_the_evaluation() {
-        let mut tt = TranspositionTable::new(1);
+        let tt = TranspositionTable::new(1);
         for eval in [None, Some(0), Some(-321), Some(10_000)] {
             tt.put(
                 7,
@@ -297,7 +370,7 @@ mod tests {
 
     #[test]
     fn an_evaluation_alone_only_takes_empty_slots() {
-        let mut tt = TranspositionTable::new(1);
+        let tt = TranspositionTable::new(1);
         tt.put_eval(7, -40);
         let found = tt.get(7, 0).unwrap();
         assert_eq!((found.eval, found.best_move), (Some(-40), None));
@@ -315,7 +388,7 @@ mod tests {
     /// the rest, even in the smallest table.
     #[test]
     fn tells_all_hashes_apart() {
-        let mut tt = TranspositionTable::new(1);
+        let tt = TranspositionTable::new(1);
         let key = 0x1234_5678_9abc_def0;
         tt.put(key, 0, entry(5, 1, Bound::Exact));
         for bit in 0..64 {
@@ -325,7 +398,7 @@ mod tests {
 
     #[test]
     fn mates_count_from_the_position() {
-        let mut tt = TranspositionTable::new(1);
+        let tt = TranspositionTable::new(1);
         // Mate 5 plies from the root is 2 plies from a position at ply 3,
         // and so 9 from the root if that position comes up at ply 7.
         tt.put(1, 3, entry(MATE - 5, 4, Bound::Exact));
@@ -348,7 +421,7 @@ mod tests {
 
     #[test]
     fn keeps_the_old_move_when_there_is_no_new_one() {
-        let mut tt = TranspositionTable::new(1);
+        let tt = TranspositionTable::new(1);
         tt.put(
             1,
             0,
