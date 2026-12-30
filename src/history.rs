@@ -137,6 +137,14 @@ impl History {
         *self = History::new();
     }
 
+    /// Call at the start of every search. The scores of moves on their own
+    /// lose some of their weight, because the position has moved on.
+    pub fn new_search(&mut self) {
+        for score in self.alone.iter_mut().flatten().flatten().flatten() {
+            *score = (*score as i32 * 3 / 4) as i16;
+        }
+    }
+
     /// The scores that count in the position `board`. `attacked` holds the
     /// squares the opponent attacks.
     pub fn here(&self, board: &Board, before: Before, attacked: Bitboard) -> Here<'_> {
@@ -287,6 +295,18 @@ mod tests {
         let score = |mv| history.score(&board, mv, [None; 2], Bitboard::EMPTY);
         assert_eq!(score(up), 30 * GAIN_BONUS);
         assert_eq!(score(down), -GAIN_BONUS_MAX);
+    }
+
+    #[test]
+    fn fades_from_search_to_search() {
+        let board = Board::startpos();
+        let mv = quiet(&board, "g1f3");
+        let mut history = History::new();
+        history.record(&board, mv, &[], [None; 2], Bitboard::EMPTY, 4);
+        let before = history.score(&board, mv, [None; 2], Bitboard::EMPTY);
+        history.new_search();
+        let after = history.score(&board, mv, [None; 2], Bitboard::EMPTY);
+        assert!(0 < after && after < before);
     }
 
     #[test]

@@ -633,6 +633,7 @@ pub fn deepen(
         return no_moves(board);
     }
     memory.table.new_search();
+    memory.history.new_search();
     let mut state = SearchState::new(board, earlier, limits, memory, control);
 
     // The search for the last move usually has a good guess already. If
