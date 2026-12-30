@@ -160,7 +160,7 @@ Code: `search.rs`, `history.rs`, `correction.rs`, `see.rs`, `tt.rs`
 
 A small neural network of the kind called NNUE says how good a position is. It gets 768 yes-or-no inputs, one for each piece on each square, and has one hidden layer of 512 neurons for each side. The weights of the inputs come in eight sets, chosen by where that side's king stands. The output has eight sets of weights, chosen by how many pieces are left.
 
-A move changes only two to four of the inputs, so Mayfly updates the hidden layer instead of computing it again. When a king moves to a square with other weights, it starts from the last position it saw with that set. All the arithmetic is in whole numbers, and on processors with AVX2 it handles 16 at a time.
+A move changes only two to four of the inputs, so Mayfly updates the hidden layer instead of computing it again. When a king moves to a square with other weights, it starts from the last position it saw with that set. All the arithmetic is in whole numbers, and on processors with AVX2 it handles 16 at a time, or 32 with AVX-512.
 
 A much smaller second network of the same kind has one input for each piece, on each square, in each of 16 states: attacked not at all, once, more often or by something cheaper, and defended not at all, once, more often or by a pawn. It has 64 neurons for each side, and after a move only the pieces whose state changed are updated. The two results are added up.
 
@@ -199,7 +199,7 @@ Code: `tables.rs`, `mapping.rs`
 
 ### Building it
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.88 or newer.
+You need [Rust](https://www.rust-lang.org/tools/install) 1.89 or newer.
 
 ```sh
 cargo build --release

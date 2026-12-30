@@ -8,6 +8,8 @@ pub mod fen;
 mod helper;
 pub mod history;
 pub mod king;
+#[cfg(target_arch = "x86_64")]
+mod lanes;
 mod mapping;
 pub mod mobility;
 pub mod movegen;
@@ -16,6 +18,7 @@ pub mod nnue;
 pub mod pawns;
 pub mod perft;
 mod polyglot_keys;
+pub mod processor;
 pub mod psqt;
 pub mod search;
 pub mod see;

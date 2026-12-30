@@ -32,13 +32,14 @@
 //! All the arithmetic is in whole numbers. The first layer is scaled by
 //! `QA` and the second by `QB`.
 
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::*;
 use std::sync::LazyLock;
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
+#[cfg(target_arch = "x86_64")]
+use crate::lanes::{avx2, avx512};
 use crate::moves::Move;
+use crate::processor::{Level, level};
 use crate::types::{Color, Piece, PieceKind, Square};
 
 /// The trained network. "MAYFLYN2", the number of hidden sums, the scale,
@@ -59,11 +60,11 @@ const INPUTS: usize = 768;
 /// left: an endgame needs other weights than an opening.
 const BUCKETS: usize = 8;
 /// How many sums each accumulator has.
-const HIDDEN: usize = header(8);
+pub const HIDDEN: usize = header(8);
 /// How many sets of rows there are for the king's squares.
 const KING_GROUPS: usize = header(16);
 
-const QA: i32 = 255;
+pub const QA: i32 = 255;
 const QB: i32 = 64;
 /// Far from the mate scores, whatever the network says.
 const MAX_SCORE: i32 = 10_000;
@@ -72,7 +73,7 @@ const MAX_SCORE: i32 = 10_000;
 /// fast memory.
 #[derive(Clone)]
 #[repr(C, align(64))]
-struct Row([i16; HIDDEN]);
+pub struct Row(pub [i16; HIDDEN]);
 
 struct Network {
     /// `INPUTS` rows for each king group.
@@ -84,7 +85,22 @@ struct Network {
     outputs: Vec<[Row; 2]>,
     output_bias: [i32; BUCKETS],
     scale: i64,
-    avx2: bool,
+}
+
+/// Calls the fastest version of a loop: the one in `lanes`, or `$plain` if
+/// there is none. Safe because the processor was asked what it can do.
+macro_rules! fastest {
+    ($loop:ident($($argument:expr),*), $plain:expr) => {
+        match level() {
+            Level::Plain => $plain,
+            #[cfg(target_arch = "x86_64")]
+            Level::Avx2 => unsafe { avx2::$loop($($argument),*) },
+            #[cfg(target_arch = "x86_64")]
+            Level::Avx512 => unsafe { avx512::$loop($($argument),*) },
+            #[cfg(not(target_arch = "x86_64"))]
+            _ => $plain,
+        }
+    };
 }
 
 static NETWORK: LazyLock<Network> = LazyLock::new(|| Network::read(FILE));
@@ -116,7 +132,6 @@ impl Network {
                 .collect(),
             output_bias: std::array::from_fn(|b| word(end + 4 * b)),
             scale: word(12) as i64,
-            avx2: has_avx2(),
         }
     }
 
@@ -404,60 +419,19 @@ fn switch_many_and_sum(
     on: &Rows,
     weights: &Row,
 ) -> i32 {
-    #[cfg(target_arch = "x86_64")]
-    if NETWORK.avx2 {
-        // Safe for the same reason as in `update`.
-        return unsafe { switch_many_and_sum_avx2(sums, copy, off.all(), on.all(), weights) };
-    }
-    for row in off.all() {
-        add_row_plain(sums, row, -1);
-    }
-    for row in on.all() {
-        add_row_plain(sums, row, 1);
-    }
-    copy.0 = sums.0;
-    weighted_sum(copy, weights)
-}
-
-/// Goes through the sums in blocks that fit in the processor's registers.
-/// Each block is read once, changed by all the rows, and written once.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn switch_many_and_sum_avx2(
-    sums: &mut Row,
-    copy: &mut Row,
-    off: &[&Row],
-    on: &[&Row],
-    weights: &Row,
-) -> i32 {
-    const BLOCK: usize = 8;
-    let mut totals = [_mm256_setzero_si256(); 4];
-    for start in (0..HIDDEN).step_by(BLOCK * LANES) {
-        let at = |i: usize| start + i * LANES;
-        let mut block = [_mm256_setzero_si256(); BLOCK];
-        for (i, sum) in block.iter_mut().enumerate() {
-            *sum = unsafe { load(sums, at(i)) };
-        }
-        for row in off {
-            for (i, sum) in block.iter_mut().enumerate() {
-                *sum = _mm256_sub_epi16(*sum, unsafe { load(row, at(i)) });
+    fastest!(
+        switch_many_and_sum(sums, copy, off.all(), on.all(), weights),
+        {
+            for row in off.all() {
+                add_row_plain(sums, row, -1);
             }
-        }
-        for row in on {
-            for (i, sum) in block.iter_mut().enumerate() {
-                *sum = _mm256_add_epi16(*sum, unsafe { load(row, at(i)) });
+            for row in on.all() {
+                add_row_plain(sums, row, 1);
             }
+            copy.0 = sums.0;
+            weighted_sum_plain(copy, weights)
         }
-        for (i, &sum) in block.iter().enumerate() {
-            unsafe {
-                _mm256_store_si256(sums.0.as_mut_ptr().add(at(i)).cast(), sum);
-                _mm256_store_si256(copy.0.as_mut_ptr().add(at(i)).cast(), sum);
-            }
-            let total = &mut totals[i % 4];
-            *total = _mm256_add_epi32(*total, product(sum, unsafe { load(weights, at(i)) }));
-        }
-    }
-    add_lanes(totals)
+    )
 }
 
 /// The score of a single position, without a search around it.
@@ -489,12 +463,10 @@ fn rows(view: View, change: &Change) -> [[Option<&'static Row>; 2]; 2] {
 
 fn update(before: &Row, after: &mut Row, view: View, change: &Change) {
     let [off, on] = rows(view, change);
-    #[cfg(target_arch = "x86_64")]
-    if NETWORK.avx2 {
-        // Safe because the processor was asked whether it can do this.
-        return unsafe { switch_rows_avx2(before, after, off, on) };
-    }
-    switch_rows(before, after, off, on);
+    fastest!(
+        switch_rows(before, after, off, on),
+        switch_rows_plain(before, after, off, on)
+    );
 }
 
 /// Does `update` and returns the weighted sum of the result.
@@ -506,32 +478,22 @@ fn update_and_sum(
     weights: &Row,
 ) -> i32 {
     let [off, on] = rows(view, change);
-    #[cfg(target_arch = "x86_64")]
-    if NETWORK.avx2 {
-        // Safe for the same reason as in `update`.
-        return unsafe { switch_and_sum_avx2(before, after, off, on, weights) };
-    }
-    switch_rows(before, after, off, on);
-    weighted_sum(after, weights)
+    fastest!(switch_and_sum(before, after, off, on, weights), {
+        switch_rows_plain(before, after, off, on);
+        weighted_sum_plain(after, weights)
+    })
 }
 
 fn weighted(sums: &Row, weights: &Row) -> i32 {
-    #[cfg(target_arch = "x86_64")]
-    if NETWORK.avx2 {
-        // Safe for the same reason as in `update`.
-        return unsafe { weighted_sum_avx2(sums, weights) };
-    }
-    weighted_sum(sums, weights)
+    fastest!(
+        weighted_sum(sums, weights),
+        weighted_sum_plain(sums, weights)
+    )
 }
 
 /// Adds `row` to the sums, or takes it away if `sign` is -1.
 fn add_row(sums: &mut Row, row: &Row, sign: i16) {
-    #[cfg(target_arch = "x86_64")]
-    if NETWORK.avx2 {
-        // Safe for the same reason as in `update`.
-        return unsafe { add_row_avx2(sums, row, sign) };
-    }
-    add_row_plain(sums, row, sign);
+    fastest!(add_row(sums, row, sign), add_row_plain(sums, row, sign));
 }
 
 fn bucket(board: &Board) -> usize {
@@ -552,18 +514,17 @@ fn score(total: [i32; 2], helper: i32, bucket: usize) -> i32 {
     (score as i32).clamp(-MAX_SCORE, MAX_SCORE)
 }
 
-// The loops where the time goes. The compiler turns them into instructions
-// that handle many numbers at once. Processors with AVX2, all but the
-// oldest, do 16 at a time, but a program for every processor can't assume
-// it. So there are two versions, and `Network::avx2` says which one to use.
-//
-// `switch_rows` and `add_row_plain` are simply compiled twice. For the
-// weighted sum the compiler only finds a way to do 8 at a time, so its AVX2
-// version is written out by hand. So is the one that does both in a single
-// pass, which saves reading all the sums back from memory.
+// The loops where the time goes. These versions run on every processor. The
+// ones that handle many numbers at once are in `lanes`, and
+// `fastest!` picks one.
 
 #[inline(always)]
-fn switch_rows(before: &Row, after: &mut Row, off: [Option<&Row>; 2], on: [Option<&Row>; 2]) {
+pub fn switch_rows_plain(
+    before: &Row,
+    after: &mut Row,
+    off: [Option<&Row>; 2],
+    on: [Option<&Row>; 2],
+) {
     let (before, after) = (&before.0, &mut after.0);
     match (off, on) {
         // A quiet move.
@@ -590,7 +551,7 @@ fn switch_rows(before: &Row, after: &mut Row, off: [Option<&Row>; 2], on: [Optio
 }
 
 #[inline(always)]
-fn add_row_plain(sums: &mut Row, row: &Row, sign: i16) {
+pub fn add_row_plain(sums: &mut Row, row: &Row, sign: i16) {
     for (sum, weight) in sums.0.iter_mut().zip(&row.0) {
         *sum += weight * sign;
     }
@@ -602,7 +563,7 @@ fn add_row_plain(sums: &mut Row, row: &Row, sign: i16) {
 /// fits in 16 bits. Doing that first and the second factor after it is
 /// what makes this fast.
 #[inline(always)]
-fn weighted_sum(sums: &Row, weights: &Row) -> i32 {
+fn weighted_sum_plain(sums: &Row, weights: &Row) -> i32 {
     let mut total = 0i32;
     for (&sum, &weight) in sums.0.iter().zip(&weights.0) {
         let clipped = sum.clamp(0, QA as i16);
@@ -610,127 +571,6 @@ fn weighted_sum(sums: &Row, weights: &Row) -> i32 {
         total = total.wrapping_add(product);
     }
     total
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn switch_rows_avx2(
-    before: &Row,
-    after: &mut Row,
-    off: [Option<&Row>; 2],
-    on: [Option<&Row>; 2],
-) {
-    switch_rows(before, after, off, on);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn add_row_avx2(sums: &mut Row, row: &Row, sign: i16) {
-    add_row_plain(sums, row, sign);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn weighted_sum_avx2(sums: &Row, weights: &Row) -> i32 {
-    let mut totals = [_mm256_setzero_si256(); 4];
-    for block in 0..HIDDEN / (4 * LANES) {
-        for (i, total) in totals.iter_mut().enumerate() {
-            let at = (4 * block + i) * LANES;
-            let (sum, weight) = unsafe { (load(sums, at), load(weights, at)) };
-            *total = _mm256_add_epi32(*total, product(sum, weight));
-        }
-    }
-    add_lanes(totals)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn switch_and_sum_avx2(
-    before: &Row,
-    after: &mut Row,
-    off: [Option<&Row>; 2],
-    on: [Option<&Row>; 2],
-    weights: &Row,
-) -> i32 {
-    // The same loop for each kind of move, so that none has to ask inside
-    // the loop how many rows there are.
-    macro_rules! switch_and_sum {
-        ($($switch:ident $row:ident),*) => {{
-            let mut totals = [_mm256_setzero_si256(); 4];
-            for block in 0..HIDDEN / (4 * LANES) {
-                for (i, total) in totals.iter_mut().enumerate() {
-                    let at = (4 * block + i) * LANES;
-                    let (sum, weight) = unsafe { (load(before, at), load(weights, at)) };
-                    $(let sum = $switch(sum, unsafe { load($row, at) });)*
-                    unsafe { _mm256_store_si256(after.0.as_mut_ptr().add(at).cast(), sum) };
-                    *total = _mm256_add_epi32(*total, product(sum, weight));
-                }
-            }
-            add_lanes(totals)
-        }};
-    }
-    use {_mm256_add_epi16 as add, _mm256_sub_epi16 as sub};
-    match (off, on) {
-        ([Some(a), None], [Some(b), None]) => switch_and_sum!(sub a, add b),
-        ([Some(a), Some(c)], [Some(b), None]) => switch_and_sum!(sub a, sub c, add b),
-        ([Some(a), Some(c)], [Some(b), Some(d)]) => switch_and_sum!(sub a, sub c, add b, add d),
-        _ => switch_and_sum!(),
-    }
-}
-
-/// How many numbers of 16 bits an AVX2 instruction handles.
-#[cfg(target_arch = "x86_64")]
-const LANES: usize = 16;
-#[cfg(target_arch = "x86_64")]
-const _: () = assert!(HIDDEN.is_multiple_of(8 * LANES));
-
-/// Reads `LANES` numbers. `at` has to be a multiple of that, and below
-/// `HIDDEN`.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-unsafe fn load(row: &Row, at: usize) -> __m256i {
-    unsafe { _mm256_load_si256(row.0.as_ptr().add(at).cast()) }
-}
-
-/// One step of `weighted_sum`. The last instruction also adds up
-/// neighbours, so 8 numbers of 32 bits come out.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-fn product(sums: __m256i, weights: __m256i) -> __m256i {
-    let clipped = _mm256_max_epi16(sums, _mm256_setzero_si256());
-    let clipped = _mm256_min_epi16(clipped, _mm256_set1_epi16(QA as i16));
-    _mm256_madd_epi16(_mm256_mullo_epi16(clipped, weights), clipped)
-}
-
-/// Adds up everything. There are four totals because the processor can
-/// work on them at the same time, while a single one would have to wait
-/// for each addition.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-fn add_lanes([a, b, c, d]: [__m256i; 4]) -> i32 {
-    let all = _mm256_add_epi32(_mm256_add_epi32(a, b), _mm256_add_epi32(c, d));
-    let four = _mm_add_epi32(
-        _mm256_castsi256_si128(all),
-        _mm256_extracti128_si256::<1>(all),
-    );
-    let two = _mm_add_epi32(four, _mm_unpackhi_epi64(four, four));
-    let one = _mm_add_epi32(two, _mm_shuffle_epi32::<1>(two));
-    _mm_cvtsi128_si32(one)
-}
-
-#[inline]
-pub(crate) fn fast() -> bool {
-    cfg!(target_feature = "avx2") || NETWORK.avx2
-}
-
-fn has_avx2() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    return is_x86_feature_detected!("avx2");
-    #[cfg(not(target_arch = "x86_64"))]
-    return false;
 }
 
 #[cfg(test)]
@@ -826,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn both_versions_of_the_loops_agree() {
+    fn all_versions_of_the_loops_agree() {
         let sums = Row(std::array::from_fn(|i| (i * 37 % 600) as i16 - 150));
         let weights = Row(std::array::from_fn(|i| (i * 53 % 255) as i16 - 127));
         let slow: i64 = (0..HIDDEN)
@@ -834,10 +674,18 @@ mod tests {
             .zip(weights.0)
             .map(|(x, w)| x * x * w as i64)
             .sum();
-        assert_eq!(weighted_sum(&sums, &weights) as i64, slow);
+        assert_eq!(weighted_sum_plain(&sums, &weights) as i64, slow);
         #[cfg(target_arch = "x86_64")]
-        if has_avx2() {
-            assert_eq!(unsafe { weighted_sum_avx2(&sums, &weights) } as i64, slow);
+        {
+            if level() >= Level::Avx2 {
+                assert_eq!(unsafe { avx2::weighted_sum(&sums, &weights) } as i64, slow);
+            }
+            if level() == Level::Avx512 {
+                assert_eq!(
+                    unsafe { avx512::weighted_sum(&sums, &weights) } as i64,
+                    slow
+                );
+            }
         }
     }
 
@@ -853,15 +701,15 @@ mod tests {
             ([Some(a), Some(c)], [Some(b), Some(d)]),
         ] {
             let mut two = row(1);
-            switch_rows(&before, &mut two, off, on);
-            let total = weighted_sum(&two, &weights);
-            #[cfg(target_arch = "x86_64")]
-            if has_avx2() {
-                let mut one = row(1);
-                let sum = unsafe { switch_and_sum_avx2(&before, &mut one, off, on, &weights) };
-                assert!(one.0 == two.0);
-                assert_eq!(sum, total);
-            }
+            switch_rows_plain(&before, &mut two, off, on);
+            let total = weighted_sum_plain(&two, &weights);
+            let mut one = row(1);
+            let sum = fastest!(switch_and_sum(&before, &mut one, off, on, &weights), {
+                one.0 = two.0;
+                total
+            });
+            assert!(one.0 == two.0);
+            assert_eq!(sum, total);
         }
     }
 
@@ -887,7 +735,7 @@ mod tests {
         let (mut sums, mut copy) = (net.bias.clone(), net.bias.clone());
         let total = switch_many_and_sum(&mut sums, &mut copy, &off, &on, weights);
         assert!(sums.0 == plain.0 && copy.0 == plain.0);
-        assert_eq!(total, weighted_sum(&plain, weights));
+        assert_eq!(total, weighted_sum_plain(&plain, weights));
     }
 
     #[test]

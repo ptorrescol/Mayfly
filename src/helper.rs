@@ -14,6 +14,7 @@ use std::mem::MaybeUninit;
 use crate::attacks::*;
 use crate::bitboard::Bitboard;
 use crate::board::Board;
+use crate::processor::{Level, level};
 use crate::types::{Color, PieceKind};
 
 const FILE_SIZE: usize = include_bytes!("helper.bin").len();
@@ -296,7 +297,7 @@ pub fn evaluate(board: &Board, bucket: usize) -> i32 {
 
 fn change(before: &Row<BOTH>, after: &mut Row<BOTH>, off: &[&Bytes], on: &[&Bytes]) {
     #[cfg(target_arch = "x86_64")]
-    if crate::nnue::fast() {
+    if level() >= Level::Avx2 {
         return unsafe { change_avx2(before, after, off, on) };
     }
     // The file has the middle two eighths of every 32 columns swapped.
@@ -313,7 +314,7 @@ fn change(before: &Row<BOTH>, after: &mut Row<BOTH>, off: &[&Bytes], on: &[&Byte
 
 fn weighted(sums: &Row<BOTH>, weights: [&Row<SIZE>; 2]) -> i32 {
     #[cfg(target_arch = "x86_64")]
-    if crate::nnue::fast() {
+    if level() >= Level::Avx2 {
         return unsafe { weighted_avx2(sums, weights) };
     }
     let all = weights[0].0.iter().chain(&weights[1].0);
