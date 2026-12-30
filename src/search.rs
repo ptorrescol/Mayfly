@@ -243,6 +243,9 @@ const EXCHANGE_CAPTURE: i32 = 120;
 /// this far below alpha.
 const CAPTURE_MARGIN: i32 = 150;
 
+/// An even trade isn't tried either if the score is this far below alpha.
+const EVEN_TRADE_MARGIN: i32 = 40;
+
 /// It tries this many captures, and after that only the ones that take back
 /// what the opponent has just moved.
 const QUIESCENCE_MOVES: usize = 2;
@@ -1601,6 +1604,10 @@ fn quiescence(
             _ => eval,
         };
         if best >= beta {
+            // The evaluation is only a guess, so don't promise all of it.
+            if !exact && !is_mate(best) && !is_mate(beta) {
+                best = (3 * best + beta) / 4;
+            }
             let entry = Entry {
                 best_move: None,
                 score: best,
@@ -1660,6 +1667,17 @@ fn quiescence(
             }
             // Whoever would lose material by capturing just doesn't.
             if loses_material(board, mv) {
+                continue;
+            }
+            // A side that is behind needs to win something.
+            let limit = hope - CAPTURE_MARGIN + EVEN_TRADE_MARGIN;
+            if !in_check
+                && !exact
+                && limit <= alpha
+                && mv.promoted_to().is_none()
+                && !gains(board, mv, 1)
+            {
+                best = best.max(limit);
                 continue;
             }
         }
