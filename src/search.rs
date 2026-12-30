@@ -1125,23 +1125,15 @@ fn alpha_beta(
         }
     }
 
-    let mut threats = None;
+    let mut clues = Clues::default();
     if !exact
         && whole
         && !main_line
         && !in_check
         && !is_mate(beta)
         && board.has_pieces(board.side_to_move)
-        && let Some(score) = settle_early(
-            board,
-            danger,
-            depth,
-            beta,
-            ply,
-            estimate,
-            &mut threats,
-            state,
-        )
+        && let Some(score) =
+            settle_early(board, danger, depth, beta, ply, estimate, &mut clues, state)
     {
         return score;
     }
@@ -1164,7 +1156,9 @@ fn alpha_beta(
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
     let before = state.before(ply);
-    let threats = threats.unwrap_or_else(|| board.threats_by(board.side_to_move.flip()));
+    let threats = clues
+        .threats
+        .unwrap_or_else(|| board.threats_by(board.side_to_move.flip()));
     let attacked = threats.attacked;
     let here = state.history.here(board, before, attacked);
     let mut scores = List::new();
@@ -1172,7 +1166,12 @@ fn alpha_beta(
         let score = if first == Some(mv) {
             TABLE_MOVE
         } else {
-            order_score(board, mv, killers, state.history, &here, &threats)
+            let score = order_score(board, mv, killers, state.history, &here, &threats);
+            if clues.target == Some(mv.from()) && is_quiet(mv) && score < KILLER_2 {
+                score + LOST_BY_PASSING
+            } else {
+                score
+            }
         };
         scores.push(score);
     }
@@ -1446,8 +1445,7 @@ fn alpha_beta(
 /// move has more than pawns: in pawn endings having to move can cost
 /// everything.
 ///
-/// If it has to work out what the opponent attacks, it leaves that in
-/// `threats`.
+/// What it finds out about the position on the way is left in `clues`.
 #[allow(clippy::too_many_arguments)]
 fn settle_early(
     board: &Board,
@@ -1456,7 +1454,7 @@ fn settle_early(
     beta: i32,
     ply: i32,
     estimate: Estimate,
-    threats: &mut Option<Threats>,
+    clues: &mut Clues,
     state: &mut SearchState,
 ) -> Option<i32> {
     let Estimate {
@@ -1468,7 +1466,9 @@ fn settle_early(
     } = estimate;
 
     let mut hanging = || {
-        let threats = threats.get_or_insert_with(|| board.threats_by(board.side_to_move.flip()));
+        let threats = clues
+            .threats
+            .get_or_insert_with(|| board.threats_by(board.side_to_move.flip()));
         !board.hanging(threats).is_empty()
     };
 
@@ -1526,6 +1526,14 @@ fn settle_early(
             // allow it when the other side really moves.
             return Some(if is_mate(score) { beta } else { score });
         }
+        // Why not? If the answer was a capture, the piece there had better
+        // move.
+        clues.target = state
+            .tt
+            .get(next.hash(), ply + 1)
+            .and_then(|entry| entry.best_move)
+            .filter(|mv| mv.is_capture())
+            .map(|mv| mv.to());
     }
 
     None
@@ -1545,6 +1553,16 @@ struct Estimate {
     improving: bool,
     /// See `alpha_beta`.
     likely_cut: bool,
+}
+
+/// What is found out while trying to answer without going through the moves,
+/// and is useful for ordering them.
+#[derive(Default)]
+struct Clues {
+    /// What the opponent attacks.
+    threats: Option<Threats>,
+    /// Where the opponent would capture something after a pass.
+    target: Option<Square>,
 }
 
 /// What a score says that a search with this window came up with.
@@ -1839,6 +1857,8 @@ const CAPTURE_HISTORY: i32 = 116;
 /// from something cheaper. By kind of piece; the king is never in danger
 /// this way, and nothing is cheaper than a pawn.
 const THREAT: [i32; 6] = [0, 2_900, 2_900, 5_900, 8_800, 0];
+/// The same for a piece that the opponent would take after a pass.
+const LOST_BY_PASSING: i32 = 6_000;
 /// Below any history score, which is the sum of three numbers of at most
 /// 16,384 either way, and of the points for threats.
 const LOSING_CAPTURE: i32 = -80_000;
