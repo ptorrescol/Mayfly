@@ -120,6 +120,11 @@ impl Board {
         Some(piece)
     }
 
+    /// What is on each square.
+    pub fn mailbox(&self) -> &[Option<Piece>; 64] {
+        &self.mailbox
+    }
+
     pub(crate) fn pieces_key(&self) -> u64 {
         self.pieces_key
     }

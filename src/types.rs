@@ -50,6 +50,8 @@ impl PieceKind {
 
 /// A piece is a kind plus a color, e.g. a black knight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The order of the two bytes is fixed, because `lists` reads them itself.
+#[repr(C)]
 pub struct Piece {
     pub color: Color,
     pub kind: PieceKind,

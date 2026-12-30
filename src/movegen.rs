@@ -23,7 +23,11 @@ use crate::attacks::{
 };
 use crate::bitboard::Bitboard;
 use crate::board::{Board, CastlingRights};
+#[cfg(target_arch = "x86_64")]
+use crate::lists;
 use crate::moves::{Move, MoveList};
+#[cfg(target_arch = "x86_64")]
+use crate::processor::{Level, level};
 use crate::types::{Color, Piece, PieceKind, Square};
 
 /// The queen comes first, so that the captures can do with one.
@@ -200,6 +204,40 @@ impl Board {
     /// The legal moves, or with `CAPTURES` only the ones described at
     /// `legal_captures`.
     fn generate<const CAPTURES: bool>(&self, danger: &KingDanger) -> MoveList {
+        #[cfg(target_arch = "x86_64")]
+        if level() == Level::Avx512 {
+            // Safe because the processor was asked whether it can do this.
+            return unsafe { self.generate_fast::<CAPTURES>(danger) };
+        }
+        let enemy = self.color(self.side_to_move.flip());
+        self.generate_with::<CAPTURES>(danger, |moves, from, to| {
+            for to in to {
+                let flag = if enemy.contains(to) {
+                    Move::CAPTURE
+                } else {
+                    Move::QUIET
+                };
+                moves.push(Move::new(from, to, flag));
+            }
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi2,bmi1,bmi2,popcnt")]
+    fn generate_fast<const CAPTURES: bool>(&self, danger: &KingDanger) -> MoveList {
+        let enemy = self.color(self.side_to_move.flip());
+        self.generate_with::<CAPTURES>(danger, |moves, from, to| {
+            lists::push_moves(moves, from, to, enemy)
+        })
+    }
+
+    /// `push` adds the moves of one piece to all the squares it can reach.
+    #[inline(always)]
+    fn generate_with<const CAPTURES: bool>(
+        &self,
+        danger: &KingDanger,
+        push: impl Fn(&mut MoveList, Square, Bitboard),
+    ) -> MoveList {
         let mut moves = MoveList::new();
         let us = self.side_to_move;
         let own = self.color(us);
@@ -210,16 +248,7 @@ impl Board {
 
         self.pawn_moves::<CAPTURES>(&mut moves, danger);
 
-        let mut add = |from: Square, to: Bitboard| {
-            for to in to {
-                let flag = if enemy.contains(to) {
-                    Move::CAPTURE
-                } else {
-                    Move::QUIET
-                };
-                moves.push(Move::new(from, to, flag));
-            }
-        };
+        let mut add = |from: Square, to: Bitboard| push(&mut moves, from, to);
 
         // A pinned knight can never stay on the line.
         for from in self.pieces(us, PieceKind::Knight) & !danger.pins.pieces {

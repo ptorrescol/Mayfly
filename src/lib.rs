@@ -10,6 +10,8 @@ pub mod history;
 pub mod king;
 #[cfg(target_arch = "x86_64")]
 mod lanes;
+#[cfg(target_arch = "x86_64")]
+mod lists;
 mod mapping;
 pub mod mobility;
 pub mod movegen;

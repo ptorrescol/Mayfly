@@ -42,6 +42,11 @@ impl Move {
         Move::new(from, to, base | piece)
     }
 
+    /// The number that stands for this move.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
     pub const fn from(self) -> Square {
         Square::new((self.0 & 0x3F) as u8)
     }
@@ -137,6 +142,25 @@ impl<T: Copy> List<T> {
     pub fn push(&mut self, item: T) {
         self.items[self.len].write(item);
         self.len += 1;
+    }
+
+    /// Adds the first `count` items of `many`, which holds more than one,
+    /// such as a register.
+    ///
+    /// # Safety
+    /// `many` has to be made of at least `count` items of type `T`.
+    #[inline(always)]
+    pub unsafe fn push_many<V>(&mut self, many: V, count: usize) {
+        debug_assert!(count <= size_of::<V>() / size_of::<T>());
+        assert!(self.len + size_of::<V>() / size_of::<T>() <= MAX_MOVES);
+        unsafe {
+            self.items
+                .as_mut_ptr()
+                .add(self.len)
+                .cast::<V>()
+                .write_unaligned(many)
+        };
+        self.len += count;
     }
 
     /// Keeps only the first `len` items.

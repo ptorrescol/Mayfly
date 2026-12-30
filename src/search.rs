@@ -155,9 +155,13 @@ use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{self, Before, Here, History, Played};
+#[cfg(target_arch = "x86_64")]
+use crate::lists::{self, Scoring};
 use crate::movegen::{ByKind, KingDanger, Threats};
 use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
+#[cfg(target_arch = "x86_64")]
+use crate::processor::{Level, level};
 use crate::see::{gains, loses_material};
 use crate::tables::{self, Tables};
 use crate::time::{Outlook, TimeBudget};
@@ -1234,8 +1238,8 @@ fn alpha_beta(
     let here = state.history.here(board, before, attacked);
     let attacking = board.attacking_squares(&threats);
     let mut scores = List::new();
-    for &mv in &moves {
-        let score = if first == Some(mv) {
+    let score = |mv| {
+        if first == Some(mv) {
             TABLE_MOVE
         } else {
             let score = order_score(board, mv, killers, state.history, &here, &threats);
@@ -1245,8 +1249,32 @@ fn alpha_beta(
             } else {
                 score
             }
+        }
+    };
+    #[cfg(target_arch = "x86_64")]
+    if level() == Level::Avx512 {
+        let position = Scoring {
+            pieces: board.mailbox(),
+            history: &here,
+            by_cheaper: &threats.by_cheaper,
+            threat: &THREAT,
+            attacking: &attacking,
+            attack: ATTACK,
+            target: clues.target,
+            escape: LOST_BY_PASSING,
         };
-        scores.push(score);
+        let special = [first, killers[0], killers[1]];
+        // Safe because the processor was asked whether it can do this.
+        let others = unsafe { lists::score_quiet(&moves, &position, special, &mut scores) };
+        for (part, others) in others.into_iter().enumerate() {
+            for square in Bitboard(others) {
+                let i = 64 * part + square.index();
+                scores[i] = score(moves[i]);
+            }
+        }
+    }
+    for &mv in &moves[scores.len()..] {
+        scores.push(score(mv));
     }
 
     // In pawn endings having to move can cost everything, so there every
@@ -1873,6 +1901,14 @@ fn quiescence(
 /// list up front would be wasted work whenever the first move or two
 /// already cause a cutoff, which is exactly what good ordering aims for.
 fn pick_best(moves: &mut [Move], scores: &mut [i32], i: usize) -> Move {
+    #[cfg(target_arch = "x86_64")]
+    if level() == Level::Avx512 {
+        // Safe because the processor was asked whether it can do this.
+        let best = unsafe { lists::highest(&scores[..moves.len()], i) };
+        moves.swap(i, best);
+        scores.swap(i, best);
+        return moves[i];
+    }
     // Each score is put together with its position in one number, so the
     // compiler can look for the highest one without any jumps. The first of
     // equal scores wins.
@@ -2440,6 +2476,58 @@ mod tests {
         };
         let r = deepen(&b, &[], limits, &mut memory, &UNDISTURBED, |_| {});
         assert!(r.nodes <= 1_000, "{}", r.nodes);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn moves_get_the_same_scores_all_at_once() {
+        if level() < Level::Avx512 {
+            return;
+        }
+        let mut history = History::new();
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r2q1rk1/pp2ppbp/2n3p1/2Pp1b2/3P1Bn1/2N2N1P/PP2BPP1/R2QK2R b KQ - 0 9",
+            "3Q4/1Q4Q1/4Q3/2Q4R/Q4Q2/3Q4/1Q4Rp/1K1BBNNk w - - 0 1",
+        ] {
+            let board = Board::from_fen(fen).unwrap();
+            let moves = board.legal_moves();
+            let threats = board.threats_by(board.side_to_move.flip());
+            let before = [moves[3], moves[7]].map(|mv| Some(Played::new(&board, mv)));
+            for (i, &mv) in moves.iter().enumerate() {
+                let depth = 1 + i as i32 % 5;
+                history.record(&board, mv, &moves[..i / 2], before, threats.attacked, depth);
+            }
+            let here = history.here(&board, before, threats.attacked);
+            let attacking = board.attacking_squares(&threats);
+            let target = Some(moves[0].from());
+            let killers = [moves.last().copied(), None];
+            let position = Scoring {
+                pieces: board.mailbox(),
+                history: &here,
+                by_cheaper: &threats.by_cheaper,
+                threat: &THREAT,
+                attacking: &attacking,
+                attack: ATTACK,
+                target,
+                escape: LOST_BY_PASSING,
+            };
+            let special = [None, killers[0], killers[1]];
+            let mut scores = List::new();
+            let others = unsafe { lists::score_quiet(&moves, &position, special, &mut scores) };
+            assert_eq!(scores.len(), moves.len());
+            for (i, &mv) in moves.iter().enumerate() {
+                let other = others[i / 64] >> (i % 64) & 1 != 0;
+                assert_eq!(other, !is_quiet(mv) || killers[0] == Some(mv), "{mv}");
+                if !other {
+                    let escape = (target == Some(mv.from())) as i32 * LOST_BY_PASSING;
+                    let score = order_score(&board, mv, killers, &history, &here, &threats)
+                        + attack(&board, mv, &attacking)
+                        + escape;
+                    assert_eq!(scores[i], score, "{mv}");
+                }
+            }
+        }
     }
 
     #[test]

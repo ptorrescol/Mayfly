@@ -109,9 +109,10 @@ static LEARNT: &[u8] = include_bytes!("history.bin");
 /// The part of the history that matters in one position. Finding it takes
 /// time, so that is done once for all the moves.
 pub struct Here<'a> {
-    alone: &'a [[[i16; 64]; 64]; 4],
-    after: [&'a [i16; PLAYED]; 2],
-    attacked: Bitboard,
+    /// As in `History`, for the side to move.
+    pub alone: &'a [[[i16; 64]; 64]; 4],
+    pub after: [&'a [i16; PLAYED]; 2],
+    pub attacked: Bitboard,
 }
 
 /// Stands in when there is no earlier move.
