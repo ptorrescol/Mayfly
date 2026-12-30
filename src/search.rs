@@ -143,7 +143,6 @@
 
 use std::sync::LazyLock;
 use std::sync::atomic::{self, AtomicBool};
-use std::time::Duration;
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -639,8 +638,6 @@ pub fn deepen(
     }
     let mut stable_depths = 0;
     let mut always_best = true;
-    let mut depth_start = Duration::ZERO;
-    let mut previous = Duration::ZERO;
     for depth in 1..=limits.depth.clamp(1, MAX_DEPTH) {
         state.root_depth = depth as i32;
         let found = search_root(board, &moves, best, depth as i32, &mut state);
@@ -678,8 +675,6 @@ pub fn deepen(
         }
         if let Some(budget) = &limits.budget {
             // With only one legal move there is nothing to think about.
-            let now = budget.elapsed();
-            let last = now.saturating_sub(depth_start);
             let mv = moves[best.index];
             let outlook = Outlook {
                 stable_depths,
@@ -690,14 +685,12 @@ pub fn deepen(
                     && mv.is_capture()
                     && limits.captured_on == Some(mv.to()),
             };
-            if moves.len() == 1 || !budget.allows_next_depth(last, previous, outlook) {
+            if moves.len() == 1 || !budget.allows_next_depth(outlook) {
                 state.enough = true;
                 if !control.pondering() {
                     break;
                 }
             }
-            depth_start = now;
-            previous = last;
         }
     }
     SearchResult {

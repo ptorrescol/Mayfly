@@ -145,9 +145,11 @@ impl TimeBudget {
         self.elapsed() >= self.hard
     }
 
-    /// Whether to start another depth, given how long the last one took,
-    /// the one before that, and how difficult the choice looks.
-    pub fn allows_next_depth(&self, last: Duration, previous: Duration, outlook: Outlook) -> bool {
+    /// Whether to start another depth, given how difficult the choice looks.
+    /// It doesn't matter if there is hardly time to finish it. The last best
+    /// move is tried first, so anything better that turns up before the time
+    /// is over can be trusted.
+    pub fn allows_next_depth(&self, outlook: Outlook) -> bool {
         let elapsed = self.elapsed();
         if elapsed >= self.hard {
             return false;
@@ -156,21 +158,7 @@ impl TimeBudget {
         if self.fixed {
             return true;
         }
-        if elapsed.as_secs_f64() >= self.soft.as_secs_f64() * outlook.scale() {
-            return false;
-        }
-        // Expect the next depth to grow as much as the last one did, and
-        // at least twice. If that doesn't fit, save the time for later.
-        // The first depths often come straight from the transposition
-        // table and take no time at all, so the growth right after them
-        // means nothing and is capped.
-        let growth = if previous.is_zero() {
-            2.0
-        } else {
-            (last.as_secs_f64() / previous.as_secs_f64()).clamp(2.0, 8.0)
-        };
-        let next = last.as_secs_f64() * growth;
-        elapsed.as_secs_f64() + next < self.hard.as_secs_f64()
+        elapsed.as_secs_f64() < self.soft.as_secs_f64() * outlook.scale()
     }
 }
 
@@ -216,11 +204,11 @@ mod tests {
             let start = Instant::now() - ms(100);
             let b = TimeBudget::from_clock(start, ms(left), ms(increment), moves);
             assert_eq!(b.soft, b.hard);
-            assert!(!b.allows_next_depth(ms(1), ms(1), easy));
+            assert!(!b.allows_next_depth(easy));
         }
         let start = Instant::now() - ms(100);
         let b = TimeBudget::move_time(start, ms(1_000));
-        assert!(b.allows_next_depth(ms(1), ms(1), easy));
+        assert!(b.allows_next_depth(easy));
     }
 
     #[test]
@@ -285,25 +273,24 @@ mod tests {
 
     #[test]
     fn stops_between_depths() {
-        // Same best move for two depths: close to the plain soft limit.
-        let normal = Outlook {
-            stable_depths: 2,
+        // Same best move for six depths: about half the plain soft limit,
+        // which is 20 seconds here.
+        let settled = Outlook {
+            stable_depths: 6,
             ..Outlook::default()
         };
-        let b = TimeBudget::from_clock(Instant::now(), ms(440_000), ms(0), None);
-        // The hard limit is 49 seconds.
-        assert!(b.allows_next_depth(ms(10), ms(2), normal));
-        assert!(b.allows_next_depth(ms(10_000), ms(5_000), normal));
-        // Growing five times again would take 50 seconds.
-        assert!(!b.allows_next_depth(ms(10_000), ms(2_000), normal));
-        // With only one depth done there is no growth to go by yet.
-        assert!(b.allows_next_depth(ms(10), ms(0), normal));
-        // Always expect it to double, even if the last one was quick.
-        assert!(!b.allows_next_depth(ms(25_000), ms(25_000), normal));
-        // A hundred times slower than the last: that one was free.
-        assert!(b.allows_next_depth(ms(1_000), ms(10), normal));
+        let after = |spent| {
+            let start = Instant::now() - ms(spent);
+            TimeBudget::from_clock(start, ms(440_100), ms(0), None)
+        };
+        assert!(after(5_000).allows_next_depth(settled));
+        assert!(!after(15_000).allows_next_depth(settled));
+        assert!(after(15_000).allows_next_depth(Outlook::default()));
+        // Past the hard limit of 49 seconds there is no question.
+        assert!(!after(50_000).allows_next_depth(Outlook::default()));
+        assert!(after(50_000).out_of_time());
         let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0), None);
-        assert!(!empty.allows_next_depth(ms(0), ms(0), normal));
+        assert!(!empty.allows_next_depth(Outlook::default()));
         assert!(empty.out_of_time());
     }
 }
