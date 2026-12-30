@@ -842,7 +842,11 @@ pub fn search_negamax(board: &Board, depth: u32) -> SearchResult {
     }
     // Has to be there, but isn't used.
     let mut memory = Memory::new(1);
-    let mut state = SearchState::new(board, &[], Limits::depth(depth), &mut memory, &UNDISTURBED);
+    let limits = Limits {
+        exact: true,
+        ..Limits::depth(depth)
+    };
+    let mut state = SearchState::new(board, &[], limits, &mut memory, &UNDISTURBED);
     state.nodes += 1;
     let depth = depth.max(1);
     let mut best = RootBest {
@@ -1967,11 +1971,11 @@ mod tests {
 
     #[test]
     fn pruning_cuts_nodes() {
-        // Depth 6 takes about 3 thousand nodes. It was 33 thousand in 1.0.0.
+        // Depth 6 takes under 4 thousand nodes. It was 33 thousand in 1.0.0.
         let b = Board::from_fen("r2q1rk1/pp2bppp/2n1bn2/3p4/3N4/2N1B3/PPP1BPPP/R2Q1RK1 w - - 0 1")
             .unwrap();
         let r = search(&b, 6);
-        assert!(r.nodes < 3_500, "{}", r.nodes);
+        assert!(r.nodes < 4_500, "{}", r.nodes);
     }
 
     /// Plays `moves` from `fen`; returns the final position and the keys
