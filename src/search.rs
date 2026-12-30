@@ -285,6 +285,13 @@ const LMR_CUTOFFS: i32 = 3;
 const LMR_MUCH_BETTER: i32 = 50;
 const LMR_HARDLY_BETTER: i32 = 8;
 
+/// How many plies less deeply a position must have been searched to change
+/// that afterwards, and by how much the last move must have made things
+/// worse to look even less deeply.
+const HINDSIGHT_DEEPER: i32 = 3;
+const HINDSIGHT_LESS_DEEP: i32 = 2;
+const HINDSIGHT_MARGIN: i32 = 120;
+
 /// Singular extensions are used from this many plies above the leaves.
 const SINGULAR_MIN_DEPTH: i32 = 6;
 
@@ -439,6 +446,9 @@ struct SearchState<'a> {
     /// The same as in `played`, but only for quiet moves, with what the
     /// history needs to know about them.
     quiet: [Option<(Move, usize)>; PLAYED_SIZE],
+    /// How many plies less deeply than planned each move of that line is
+    /// being searched.
+    reduced: [i32; PLAYED_SIZE],
     /// The static score at each ply of that line, None in check.
     evals: [Option<i32>; PLAYED_SIZE],
     /// How many positions at each ply had a move that reached beta, since
@@ -486,6 +496,7 @@ impl<'a> SearchState<'a> {
             root_nodes: Vec::new(),
             accumulators: Accumulators::new(board),
             quiet: [None; PLAYED_SIZE],
+            reduced: [0; PLAYED_SIZE],
             evals: [None; PLAYED_SIZE],
             cutoffs: [0; PLAYED_SIZE],
         }
@@ -1056,6 +1067,23 @@ fn alpha_beta(
         state.history.judge(side, mv, danger, -eval - earlier);
     }
 
+    // The move that led here was searched less deeply than planned, because
+    // it didn't look promising. Now the evaluation can tell whether that was
+    // right. If the position did not get worse for the opponent, look a ply
+    // deeper again, and if it got much worse, a ply less deep.
+    let reduced = state.reduced[ply as usize - 1];
+    if !exact
+        && whole
+        && !in_check
+        && let Some(earlier) = earlier
+    {
+        if reduced >= HINDSIGHT_DEEPER && eval <= -earlier {
+            depth += 1;
+        } else if reduced >= HINDSIGHT_LESS_DEEP && eval + earlier > HINDSIGHT_MARGIN {
+            depth -= 1;
+        }
+    }
+
     if !exact
         && whole
         && !main_line
@@ -1252,7 +1280,9 @@ fn alpha_beta(
                 reduction -= history * PLY / LMR_CAPTURE_HISTORY;
             }
             let reduced = (move_depth - reduction / PLY).clamp(1, move_depth.max(1));
+            state.reduced[ply as usize] = move_depth - reduced;
             score = -alpha_beta(&next, reduced, -alpha - 1, -alpha, ply + 1, true, state);
+            state.reduced[ply as usize] = 0;
             full_depth = score > alpha && reduced < move_depth && !state.stopped;
             if full_depth {
                 // Much better than anything so far is worth a closer look,
@@ -1403,6 +1433,7 @@ fn settle_early(
         next.pass();
         state.accumulators.pass(ply);
         state.played[ply as usize] = None;
+        state.reduced[ply as usize] = 0;
         state.quiet[ply as usize] = None;
         let lead = ((likely - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
         let reduced = depth - NULL_MOVE_BASE - depth / NULL_MOVE_DEPTH_DIVISOR - lead;
