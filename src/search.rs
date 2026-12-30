@@ -148,7 +148,7 @@ use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
-use crate::history::{Before, Here, History, Played};
+use crate::history::{self, Before, Here, History, Played};
 use crate::movegen::{KingDanger, Threats};
 use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
@@ -413,8 +413,6 @@ struct SearchState<'a> {
     /// The move played at each ply of the line being searched, None for a
     /// pass.
     played: [Option<Played>; PLAYED_SIZE],
-    /// Whether that move was quiet.
-    quiet: [bool; PLAYED_SIZE],
     tt: &'a mut TranspositionTable,
     limits: Limits,
     control: &'a Control,
@@ -434,6 +432,9 @@ struct SearchState<'a> {
     root_nodes: Vec<u64>,
     /// What the network keeps for each ply of the line being searched.
     accumulators: Accumulators,
+    /// The same as in `played`, but only for quiet moves, with what the
+    /// history needs to know about them.
+    quiet: [Option<(Move, usize)>; PLAYED_SIZE],
     /// The static score at each ply of that line, None in check.
     evals: [Option<i32>; PLAYED_SIZE],
     /// How many positions at each ply had a move that reached beta, since
@@ -470,7 +471,6 @@ impl<'a> SearchState<'a> {
             correction: &mut memory.correction,
             excluded: None,
             played: [None; PLAYED_SIZE],
-            quiet: [false; PLAYED_SIZE],
             tt: &mut memory.table,
             limits,
             control,
@@ -481,6 +481,7 @@ impl<'a> SearchState<'a> {
             root_depth: 0,
             root_nodes: Vec::new(),
             accumulators: Accumulators::new(board),
+            quiet: [None; PLAYED_SIZE],
             evals: [None; PLAYED_SIZE],
             cutoffs: [0; PLAYED_SIZE],
         }
@@ -786,6 +787,7 @@ fn search_root_moves(
     state.nodes += 1;
     let in_check = board.in_check();
     state.cutoffs[2] = 0;
+    let attacked = board.attacked_by(board.side_to_move.flip());
     let mut best = None;
     let mut top = -INFINITY;
     for (i, &index) in order.iter().enumerate() {
@@ -795,7 +797,7 @@ fn search_root_moves(
         next.make_move(mv);
         state.accumulators.make_move(0, board, mv);
         state.played[0] = Some(Played::new(board, mv));
-        state.quiet[0] = is_quiet(mv);
+        state.quiet[0] = is_quiet(mv).then(|| (mv, history::danger(mv, attacked)));
         // After the first move, ask only whether this one is better, and
         // if it comes late, start with a less deep search. See principal
         // variation search and late move reductions at the top of the file.
@@ -1036,6 +1038,19 @@ fn alpha_beta(
         likely_cut,
     };
 
+    // Did the opponent's quiet move make its position better or worse? That
+    // is known before any search, so its history can learn from it already.
+    let earlier = state.evals[ply as usize - 1];
+    if !exact
+        && whole
+        && !in_check
+        && let Some(earlier) = earlier
+        && let Some((mv, danger)) = state.quiet[ply as usize - 1]
+    {
+        let side = board.side_to_move.flip();
+        state.history.judge(side, mv, danger, -eval - earlier);
+    }
+
     if !exact
         && whole
         && !main_line
@@ -1191,7 +1206,7 @@ fn alpha_beta(
         next.make_move(mv);
         state.accumulators.make_move(ply, board, mv);
         state.played[ply as usize] = Some(Played::new(board, mv));
-        state.quiet[ply as usize] = quiet;
+        state.quiet[ply as usize] = quiet.then(|| (mv, history::danger(mv, attacked)));
         // The child's window is ours flipped round: what is good for us
         // is bad for them. After the first move, start by asking only
         // whether this one beats alpha.
@@ -1294,7 +1309,7 @@ fn alpha_beta(
     if best <= old_alpha && whole && !exact {
         let [last, _] = before;
         if let Some(last) = last
-            && state.quiet[ply as usize - 1]
+            && state.quiet[ply as usize - 1].is_some()
         {
             state.history.praise(last, state.before(ply - 1), depth);
         }
@@ -1378,6 +1393,7 @@ fn settle_early(
         next.pass();
         state.accumulators.pass(ply);
         state.played[ply as usize] = None;
+        state.quiet[ply as usize] = None;
         let lead = ((likely - beta) / NULL_MOVE_EVAL_DIVISOR).min(NULL_MOVE_EVAL_MAX);
         let reduced = depth - NULL_MOVE_BASE - depth / NULL_MOVE_DEPTH_DIVISOR - lead;
         let score = -alpha_beta(

@@ -18,7 +18,8 @@
 //! just attacked that knight. All three scores added up are the guess.
 //!
 //! A move also gains when nothing works against it, though only as a reply
-//! and as a follow-up.
+//! and as a follow-up. And it gains or loses a little on its own when the
+//! evaluation right after it is better or worse than before.
 //!
 //! The search uses it twice: to try the promising moves first, and to
 //! decide how closely to look at the later ones.
@@ -34,6 +35,7 @@
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::moves::Move;
+use crate::types::Color;
 
 /// Scores stay between minus this and this.
 const LIMIT: i32 = 16_384;
@@ -44,6 +46,11 @@ const LIMIT: i32 = 16_384;
 const BONUS: i32 = 170;
 const BONUS_OFFSET: i32 = 50;
 const BONUS_MAX: i32 = 1_700;
+
+/// How much a move counts for every centipawn that it changes the
+/// evaluation, up to the maximum. Not much, as that is only a first guess.
+const GAIN_BONUS: i32 = 3;
+const GAIN_BONUS_MAX: i32 = 400;
 
 /// Kinds of piece (of both colors) times squares.
 const PLAYED: usize = 12 * 64;
@@ -173,6 +180,14 @@ impl History {
         }
     }
 
+    /// `side` played the quiet move `mv`, and its position got better by
+    /// `gain` centipawns at first sight. `danger` is as in the function.
+    pub fn judge(&mut self, side: Color, mv: Move, danger: usize, gain: i32) {
+        let bonus = (gain * GAIN_BONUS).clamp(-GAIN_BONUS_MAX, GAIN_BONUS_MAX);
+        let scores = &mut self.alone[side.index()][danger];
+        adjust(&mut scores[mv.from().index()][mv.to().index()], bonus);
+    }
+
     /// Nothing worked against the quiet move `last`, which came after `before`.
     pub fn praise(&mut self, last: Played, before: Before, depth: i32) {
         for earlier in before.into_iter().flatten() {
@@ -214,7 +229,7 @@ fn bonus(depth: i32) -> i32 {
 
 /// Whether `mv` starts from an attacked square, and whether it goes to one:
 /// a number from 0 to 3.
-fn danger(mv: Move, attacked: Bitboard) -> usize {
+pub fn danger(mv: Move, attacked: Bitboard) -> usize {
     attacked.contains(mv.from()) as usize * 2 + attacked.contains(mv.to()) as usize
 }
 
@@ -255,6 +270,18 @@ mod tests {
         );
         history.clear();
         assert_eq!(history.score(&board, good, [None; 2], Bitboard::EMPTY), 0);
+    }
+
+    #[test]
+    fn a_better_evaluation_counts_a_little() {
+        let board = Board::startpos();
+        let (up, down) = (quiet(&board, "g1f3"), quiet(&board, "a2a3"));
+        let mut history = History::new();
+        history.judge(Color::White, up, 0, 30);
+        history.judge(Color::White, down, 0, -5_000);
+        let score = |mv| history.score(&board, mv, [None; 2], Bitboard::EMPTY);
+        assert_eq!(score(up), 30 * GAIN_BONUS);
+        assert_eq!(score(down), -GAIN_BONUS_MAX);
     }
 
     #[test]
