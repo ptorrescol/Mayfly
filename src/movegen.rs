@@ -48,13 +48,16 @@ const CASTLING_KEEP: [u8; 64] = {
     keep
 };
 
+/// For each kind of piece, some squares.
+pub type ByKind = [Bitboard; 6];
+
 /// The squares one side attacks.
 #[derive(Clone, Copy)]
 pub struct Threats {
     /// All of them.
     pub attacked: Bitboard,
     /// For each kind of piece, the squares attacked by something cheaper.
-    pub by_cheaper: [Bitboard; 6],
+    pub by_cheaper: ByKind,
 }
 
 impl Board {
@@ -284,6 +287,34 @@ impl Board {
             attacked,
             by_cheaper: [none, by_pawns, by_pawns, by_minors, by_rooks, none],
         }
+    }
+
+    /// For each kind of piece, the squares from where it would attack something
+    /// worth more, unless something cheaper attacks it there. `threats` holds
+    /// what the opponent attacks.
+    pub fn attacking_squares(&self, threats: &Threats) -> ByKind {
+        use PieceKind::*;
+        let them = self.side_to_move.flip();
+        let occupied = self.occupied();
+        let mut squares = [Bitboard::EMPTY; 6];
+        // Seen from the target: a knight on it attacks exactly the squares
+        // that a knight can attack it from.
+        for from in self.pieces(them, Queen) {
+            squares[Rook.index()] |= rook_attacks(from, occupied);
+        }
+        for from in self.pieces(them, Queen) | self.pieces(them, Rook) {
+            squares[Knight.index()] |= knight_attacks(from);
+            squares[Bishop.index()] |= bishop_attacks(from, occupied);
+        }
+        let pieces = self.color(them) & !self.pieces(them, Pawn) & !self.pieces(them, King);
+        squares[Pawn.index()] = match them {
+            Color::White => (pieces & !Bitboard::FILE_A) << 7 | (pieces & !Bitboard::FILE_H) << 9,
+            Color::Black => (pieces & !Bitboard::FILE_A) >> 9 | (pieces & !Bitboard::FILE_H) >> 7,
+        };
+        for (squares, cheaper) in squares.iter_mut().zip(threats.by_cheaper) {
+            *squares = *squares & !cheaper;
+        }
+        squares
     }
 
     /// The pieces of the side to move that something cheaper attacks.

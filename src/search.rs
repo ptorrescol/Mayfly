@@ -152,7 +152,7 @@ use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{self, Before, Here, History, Played};
-use crate::movegen::{KingDanger, Threats};
+use crate::movegen::{ByKind, KingDanger, Threats};
 use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::{gains, loses_material};
@@ -1164,14 +1164,16 @@ fn alpha_beta(
         .unwrap_or_else(|| board.threats_by(board.side_to_move.flip()));
     let attacked = threats.attacked;
     let here = state.history.here(board, before, attacked);
+    let attacking = board.attacking_squares(&threats);
     let mut scores = List::new();
     for &mv in &moves {
         let score = if first == Some(mv) {
             TABLE_MOVE
         } else {
             let score = order_score(board, mv, killers, state.history, &here, &threats);
-            if clues.target == Some(mv.from()) && is_quiet(mv) && score < KILLER_2 {
-                score + LOST_BY_PASSING
+            if is_quiet(mv) && score < KILLER_2 {
+                let attacks = attack(board, mv, &attacking) + score;
+                attacks + (clues.target == Some(mv.from())) as i32 * LOST_BY_PASSING
             } else {
                 score
             }
@@ -1860,6 +1862,8 @@ const CAPTURE_HISTORY: i32 = 116;
 /// from something cheaper. By kind of piece; the king is never in danger
 /// this way, and nothing is cheaper than a pawn.
 const THREAT: [i32; 6] = [0, 2_900, 2_900, 5_900, 8_800, 0];
+/// The same for a move that attacks something worth more.
+const ATTACK: i32 = 3_000;
 /// The same for a piece that the opponent would take after a pass.
 const LOST_BY_PASSING: i32 = 6_000;
 /// Below any history score, which is the sum of three numbers of at most
@@ -1924,6 +1928,13 @@ fn safety(board: &Board, mv: Move, threats: &Threats) -> i32 {
     let danger = threats.by_cheaper[kind];
     let saved = danger.contains(mv.from()) as i32 - danger.contains(mv.to()) as i32;
     saved * THREAT[kind]
+}
+
+/// Points for a quiet move that attacks something worth more than the piece
+/// itself. `attacking` holds the squares where that is so.
+fn attack(board: &Board, mv: Move, attacking: &ByKind) -> i32 {
+    let kind = board.piece_on(mv.from()).unwrap().kind.index();
+    attacking[kind].contains(mv.to()) as i32 * ATTACK
 }
 
 /// MVV-LVA: most valuable victim, least valuable attacker. The victim
@@ -2386,6 +2397,22 @@ mod tests {
         let hanging = b.hanging(&b.threats_by(Color::Black));
         assert_eq!(hanging.count(), 1);
         assert!(hanging.contains(b.parse_move("d4b3").unwrap().from()));
+    }
+
+    #[test]
+    fn attacks_on_bigger_pieces_get_points() {
+        let b = Board::from_fen("4k3/8/3q4/8/8/8/2P5/1N2K2R w - - 0 1").unwrap();
+        let attacking = b.attacking_squares(&b.threats_by(Color::Black));
+        let points = |mv| attack(&b, b.parse_move(mv).unwrap(), &attacking);
+        // From h6 the rook attacks the queen, and the knight not yet.
+        assert_eq!(points("h1h6"), ATTACK);
+        assert_eq!(points("b1c3"), 0);
+        // A pawn attacks to both sides, but not round the edge.
+        let b = Board::from_fen("4k3/8/7n/8/P5P1/8/8/4K3 w - - 0 1").unwrap();
+        let attacking = b.attacking_squares(&b.threats_by(Color::Black));
+        let points = |mv| attack(&b, b.parse_move(mv).unwrap(), &attacking);
+        assert_eq!(points("g4g5"), ATTACK);
+        assert_eq!(points("a4a5"), 0);
     }
 
     #[test]
