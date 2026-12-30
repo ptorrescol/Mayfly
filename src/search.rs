@@ -1103,9 +1103,12 @@ fn alpha_beta(
         && !in_check
         && let Some(earlier) = earlier
         && let Some((mv, danger)) = state.quiet[ply as usize - 1]
+        && let Some(played) = last
     {
         let side = board.side_to_move.flip();
-        state.history.judge(side, mv, danger, -eval - earlier);
+        let before = state.before(ply - 1);
+        let gain = -eval - earlier;
+        state.history.judge(side, mv, danger, played, before, gain);
     }
 
     // The move that led here was searched less deeply than planned, because
