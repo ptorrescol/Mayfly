@@ -22,9 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use crate::moves::Move;
 use crate::search::CERTAIN;
 
-/// Size in megabytes unless the GUI asks for another one. That
-/// is plenty for fast games, and quick to clear.
-pub const DEFAULT_MB: usize = 16;
+/// Size in megabytes unless the GUI asks for another one. Testers of the
+/// CCRL ranking prefer this default, for games of a few minutes.
+pub const DEFAULT_MB: usize = 256;
 pub const MAX_MB: usize = 4096;
 
 /// What a stored score says about the real one. Alpha-beta stops looking

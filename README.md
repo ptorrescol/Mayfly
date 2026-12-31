@@ -123,7 +123,7 @@ There are two Windows versions on the [releases page](https://github.com/ptorres
 
 These are the settings you can change there:
 
-- `Hash`: the size of the transposition table in MB (16 by default)
+- `Hash`: the size of the transposition table in MB (256 by default)
 - `Ponder`: Mayfly can also think on the opponent's time. Turn this on in your chess program.
 - `OwnBook`: play the first moves from the opening book (on by default)
 - `BookFile`: the path of another Polyglot book to use instead of the built-in one
