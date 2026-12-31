@@ -312,7 +312,7 @@ impl Board {
             Color::Black => (pieces & !Bitboard::FILE_A) >> 9 | (pieces & !Bitboard::FILE_H) >> 7,
         };
         for (squares, cheaper) in squares.iter_mut().zip(threats.by_cheaper) {
-            *squares = *squares & !cheaper;
+            *squares &= !cheaper;
         }
         squares
     }
