@@ -127,6 +127,7 @@ These are the settings you can change there:
 - `Ponder`: Mayfly can also think on the opponent's time. Turn this on in your chess program.
 - `OwnBook`: play the first moves from the opening book (on by default)
 - `BookFile`: the path of another Polyglot book to use instead of the built-in one
+- `SyzygyPath`: the folder with your [endgame tables](#endgame-tables), if you have any
 
 ## Technical details
 
@@ -182,6 +183,14 @@ Code: `time.rs`
 The book is in the Polyglot format, so other chess programs can open it. When it has several moves for a position, Mayfly picks one at random, and the better ones come up more often.
 
 Code: `book.rs`, and the book itself in `book.bin`
+
+### Endgame tables
+
+With only a few pieces left, the result of every position is known. Those results are in the Syzygy tables, which many engines use. They are a separate download of about 1 GB for up to five pieces, kings included, so Mayfly plays without them unless you tell it where they are.
+
+With them, Mayfly knows during the search whether a capture leads to a win, a draw or a loss. When there are five pieces or fewer on the board, it only considers the moves that keep the best result. The tables also say how long a win takes, so it isn't lost to the fifty-move rule.
+
+Code: `tables.rs`, `mapping.rs`
 
 ### Building it
 

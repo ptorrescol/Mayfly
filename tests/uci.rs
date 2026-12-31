@@ -153,6 +153,29 @@ fn opening_book() {
 }
 
 #[test]
+fn endgame_tables() {
+    let mut engine = Engine::ours();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tables");
+    engine.send(&format!("setoption name SyzygyPath value {folder}"));
+    engine.wait_for("info string found 5 endgame tables with up to 3 pieces");
+    // They stay when the table gets another size.
+    engine.send("setoption name Hash value 2");
+    engine.send("setoption name OwnBook value false");
+    // Taking the rook leaves a pawn that wins, and one ply later the search
+    // knows for sure.
+    engine.send("position fen 7k/8/8/8/8/8/1P1r4/2K5 w - - 0 1");
+    engine.send("go depth 2");
+    let line = engine.wait_for("info depth 2");
+    assert!(line.contains("score cp 289"), "{line}");
+    assert_eq!(engine.best_move().0, "c1d2");
+    // An empty path switches them off.
+    engine.send("setoption name SyzygyPath value <empty>");
+    engine.send("go depth 2");
+    let line = engine.wait_for("info depth 2");
+    assert!(!line.contains("score cp 289"), "{line}");
+}
+
+#[test]
 fn infinite_search_waits_for_stop() {
     let mut engine = Engine::ours();
     // The second one is mate in one: found at once, but the answer still

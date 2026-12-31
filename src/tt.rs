@@ -20,7 +20,7 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::moves::Move;
-use crate::search::MATE_THRESHOLD;
+use crate::search::CERTAIN;
 
 /// Size in megabytes unless the GUI asks for another one. That
 /// is plenty for fast games, and quick to clear.
@@ -269,13 +269,13 @@ impl TranspositionTable {
     }
 }
 
-/// The search scores a mate by its distance from the root, but the same
+/// The search scores a mate, and a win in the endgame tables, by its distance from the root, but the same
 /// position can come up at another distance. So the table keeps the
 /// distance from the position itself.
 fn score_to_table(score: i32, ply: i32) -> i32 {
-    if score >= MATE_THRESHOLD {
+    if score >= CERTAIN {
         score + ply
-    } else if score <= -MATE_THRESHOLD {
+    } else if score <= -CERTAIN {
         score - ply
     } else {
         score
@@ -283,9 +283,9 @@ fn score_to_table(score: i32, ply: i32) -> i32 {
 }
 
 fn score_from_table(score: i32, ply: i32) -> i32 {
-    if score >= MATE_THRESHOLD {
+    if score >= CERTAIN {
         score - ply
-    } else if score <= -MATE_THRESHOLD {
+    } else if score <= -CERTAIN {
         score + ply
     } else {
         score
