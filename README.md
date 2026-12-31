@@ -17,7 +17,7 @@ The margins only cover luck in the games. Mayfly scored about 95% at 1 second an
 The main ideas behind it:
 
 - **Every improvement is measured.** A change that affects how Mayfly plays stays only if it holds up in hundreds or thousands of fast games.
-- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly. It has been shown about 6 billion positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at.
+- **It judges positions with its own neural network.** The network is small enough to stay fast, and was trained from scratch for Mayfly. It has been shown about 7 billion positions. It knows where the kings are: a knight can be worth more or less depending on the king it aims at. A second, very small network next to it looks at which pieces are attacked and defended.
 - **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
 - **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 
@@ -79,6 +79,8 @@ At first that made Mayfly weaker, although the network did better on positions k
 
 **The third network is the second one, trained further on more varied positions.** The second network had seen its 667 million positions four or five times each, and training on them again changed nothing. So it went on with another 3 billion. A fifth were old ones, and the rest came from 62 other public files and were shown only once. Many of these are closer to what a search looks at: positions after the second-best move, and games from unusual starting positions. Its size and speed stayed the same.
 
+**The present one has a small helper for attacks.** Whether a piece is attacked or defended says a lot about a position, but it changes with nearly every move, and giving it to the big network made Mayfly 30% slower. So a second network with only 64 neurons per side looks at nothing else. Its result is added to the big one's. The time for that came from the big network, which went back to 512 neurons, now with much more training. In the end the two learned together from 1.4 billion positions. Mayfly looks at as many positions per second as before.
+
 ### What each step was worth
 
 Each change was tested in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
@@ -106,6 +108,7 @@ Each change was tested in games of 1 second + 0.01 seconds per move. The new ver
 | Network that knows where the kings are | +18 ± 15 |
 | Network trained on more varied positions | +16 ± 8 |
 | Faster code, second round | +41 ± 11 |
+| Small helper network for attacks | +8 ± 6 |
 
 The numbers can't be added up. Most tests stop as soon as the gain is clear, which makes it look bigger than it is, and beating your own older version is easier than beating other engines. The smaller time reserve is likely a gain, but not proven. The book was tested against other engines instead of the previous version. So was the network: over 1,200 games against the same three engines, Mayfly scored 86% with it and 37% without it.
 
@@ -155,11 +158,13 @@ Code: `search.rs`, `history.rs`, `correction.rs`, `see.rs`, `tt.rs`
 
 ### Evaluation
 
-A small neural network of the kind called NNUE says how good a position is. It gets 768 yes-or-no inputs, one for each piece on each square, and has one hidden layer of 1024 neurons for each side. The weights of the inputs come in eight sets, chosen by where that side's king stands. The output has eight sets of weights, chosen by how many pieces are left.
+A small neural network of the kind called NNUE says how good a position is. It gets 768 yes-or-no inputs, one for each piece on each square, and has one hidden layer of 512 neurons for each side. The weights of the inputs come in eight sets, chosen by where that side's king stands. The output has eight sets of weights, chosen by how many pieces are left.
 
 A move changes only two to four of the inputs, so Mayfly updates the hidden layer instead of computing it again. When a king moves to a square with other weights, it starts from the last position it saw with that set. All the arithmetic is in whole numbers, and on processors with AVX2 it handles 16 at a time.
 
-Code: `nnue.rs`, and the network itself in `network.bin`
+A much smaller second network of the same kind has one input for each piece, on each square, in each of 16 states: attacked not at all, once, more often or by something cheaper, and defended not at all, once, more often or by a pawn. It has 64 neurons for each side, and after a move only the pieces whose state changed are updated. The two results are added up.
+
+Code: `nnue.rs` and `helper.rs`, and the networks themselves in `network.bin` and `helper.bin`
 
 When a side has only its king left, the handwritten evaluation takes over, because it knows how to win those endings. It adds up these terms, with separate values for the middlegame and the endgame:
 

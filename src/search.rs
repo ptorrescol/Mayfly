@@ -2185,7 +2185,7 @@ mod tests {
         // Black just played ...Rxd4 and White can take back with the
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
-        let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
+        let b = Board::from_fen("6k1/5ppp/8/8/3r4/2P5/5PPP/6K1 w - - 0 1").unwrap();
         let mut state = SearchState::new(&b, &[], Limits::depth(1), &mut memory, &UNDISTURBED);
         let q = quiescence(
             &b,

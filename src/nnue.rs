@@ -242,6 +242,7 @@ pub struct Accumulators {
     line: Vec<Accumulator>,
     /// For each side and each of its views.
     remembered: [Vec<Remembered>; 2],
+    helper: crate::helper::Helper,
 }
 
 impl Accumulators {
@@ -258,6 +259,7 @@ impl Accumulators {
                 change: Change::default(),
             }],
             remembered: [vec![empty.clone(); VIEWS], vec![empty; VIEWS]],
+            helper: crate::helper::Helper::new(root),
         }
     }
 
@@ -270,12 +272,14 @@ impl Accumulators {
         {
             views[piece.color.index()] = View::new(piece.color, to);
         }
+        self.helper.make_move(ply as usize, Some(board));
         self.put(ply + 1, change, views);
     }
 
     /// The same for passing, which moves no piece.
     pub fn pass(&mut self, ply: i32) {
         let views = self.line[ply as usize].views;
+        self.helper.make_move(ply as usize, None);
         self.put(ply + 1, Change::default(), views);
     }
 
@@ -298,7 +302,12 @@ impl Accumulators {
             let weights = weights(bucket, side, board);
             self.bring_up_to_date(ply as usize, side, board, weights)
         });
-        score(total, bucket)
+        let first = score(total, 0, bucket);
+        let net = &*NETWORK;
+        let total =
+            self.helper.evaluate(ply as usize, board, bucket) / QA + crate::helper::bias(bucket);
+        let more = total as i64 * net.scale / (QA * QB) as i64;
+        (first + more as i32).clamp(-MAX_SCORE, MAX_SCORE)
     }
 
     /// Makes the sums of one side right at `ply`, and returns their
@@ -454,8 +463,10 @@ unsafe fn switch_many_and_sum_avx2(
 /// The score of a single position, without a search around it.
 pub fn evaluate(board: &Board) -> i32 {
     let (sums, bucket) = (add_up(board), bucket(board));
-    let total = Color::ALL.map(|side| weighted(&sums[side.index()], weights(bucket, side, board)));
-    score(total, bucket)
+    let first = Color::ALL.map(|side| weighted(&sums[side.index()], weights(bucket, side, board)));
+    let total = crate::helper::evaluate(board, bucket) / QA + crate::helper::bias(bucket);
+    let more = total as i64 * NETWORK.scale / (QA * QB) as i64;
+    score(first, 0, bucket) + more as i32
 }
 
 /// Both accumulators from nothing.
@@ -533,10 +544,10 @@ fn weights(bucket: usize, side: Color, board: &Board) -> &'static Row {
 }
 
 /// Turns the weighted sums of both sides into the score.
-fn score(total: [i32; 2], bucket: usize) -> i32 {
+fn score(total: [i32; 2], helper: i32, bucket: usize) -> i32 {
     let net = &*NETWORK;
     // Squaring brought in one QA too many.
-    let total = total[0].wrapping_add(total[1]) / QA + net.output_bias[bucket];
+    let total = total[0].wrapping_add(total[1]).wrapping_add(helper) / QA + net.output_bias[bucket];
     let score = total as i64 * net.scale / (QA * QB) as i64;
     (score as i32).clamp(-MAX_SCORE, MAX_SCORE)
 }
@@ -710,6 +721,11 @@ fn add_lanes([a, b, c, d]: [__m256i; 4]) -> i32 {
     _mm_cvtsi128_si32(one)
 }
 
+#[inline]
+pub(crate) fn fast() -> bool {
+    cfg!(target_feature = "avx2") || NETWORK.avx2
+}
+
 fn has_avx2() -> bool {
     #[cfg(target_arch = "x86_64")]
     return is_x86_feature_detected!("avx2");
@@ -788,8 +804,13 @@ mod tests {
         let (left, right) = (place(Color::White, "b1"), place(Color::White, "g1"));
         assert_eq!((left.0, false, true), (right.0, left.1, right.1));
         assert_eq!(right, place(Color::Black, "g8"));
-        // The mirror image is worth the same, as long as nobody can castle.
-        let score = |fen| evaluate(&Board::from_fen(fen).unwrap());
+        // The mirror image is worth the same to the big network, as long as
+        // nobody can castle. The helper does tell left from right.
+        let score = |fen| {
+            let board = Board::from_fen(fen).unwrap();
+            let (sums, bucket) = (add_up(&board), bucket(&board));
+            Color::ALL.map(|side| weighted(&sums[side.index()], weights(bucket, side, &board)))
+        };
         assert_eq!(
             score("6k1/5ppp/8/8/3N4/8/5PPP/2R3K1 w - - 0 1"),
             score("1k6/ppp5/8/8/4N3/8/PPP5/1K3R2 w - - 0 1")

@@ -5,6 +5,7 @@ pub mod book;
 pub mod correction;
 pub mod eval;
 pub mod fen;
+mod helper;
 pub mod history;
 pub mod king;
 mod mapping;
