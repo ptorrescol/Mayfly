@@ -96,7 +96,9 @@
 //!
 //! Reverse futility pruning: near the end of the search, a side that is
 //! far ahead of what the opponent will allow is not going to lose all of
-//! it in the few moves left. So the position is skipped right away.
+//! it in the few moves left. So the position is skipped right away. If one
+//! of its pieces is attacked by something cheaper it has to be further
+//! ahead, because the evaluation doesn't see that very well.
 //!
 //! Razoring: the opposite. Near the end of the search, a side that is far
 //! behind can only be saved by winning something. If the capture search
@@ -154,7 +156,7 @@ use crate::board::Board;
 use crate::correction::Correction;
 use crate::eval::{self, PIECE_VALUES};
 use crate::history::{self, Before, Here, History, Played};
-use crate::movegen::{KingDanger, Threats};
+use crate::movegen::{ByKind, KingDanger, Threats};
 use crate::moves::{List, MAX_MOVES, Move, MoveList};
 use crate::nnue::Accumulators;
 use crate::see::{gains, loses_material};
@@ -209,16 +211,23 @@ const NULL_MOVE_MIN_DEPTH: i32 = 2;
 /// How much less deeply the position is searched after a pass: a fixed
 /// part, more the deeper the search is, and one ply more for every so many
 /// centipawns the side is ahead of what it needs.
-const NULL_MOVE_BASE: f32 = 3.53;
+const NULL_MOVE_BASE: f32 = 3.45;
 const NULL_MOVE_PER_PLY: f32 = 0.341;
 const NULL_MOVE_EVAL_DIVISOR: f32 = 168.0;
 const NULL_MOVE_EVAL_MAX: f32 = 3.0;
+
+/// With a piece attacked by something cheaper, passing is only tried when
+/// the side is this far ahead of what it needs.
+const NULL_MOVE_HANGING: i32 = 113;
 
 /// Reverse futility pruning is used up to this many plies above the leaves.
 const REVERSE_FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far ahead a side has to be for that, for every ply still to go.
-const REVERSE_FUTILITY_MARGIN: i32 = 60;
+const REVERSE_FUTILITY_MARGIN: i32 = 57;
+
+/// How much further ahead when something cheaper attacks one of its pieces.
+const REVERSE_FUTILITY_HANGING: i32 = 54;
 
 /// Razoring is used up to this many plies above the leaves.
 const RAZORING_MAX_DEPTH: i32 = 3;
@@ -234,18 +243,18 @@ const FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far behind a side has to be for that: a fixed part, more for every
 /// ply the move would be searched, and a little for the move's history.
-const FUTILITY_BASE: i32 = 11;
-const FUTILITY_MARGIN: i32 = 45;
+const FUTILITY_BASE: i32 = 8;
+const FUTILITY_MARGIN: i32 = 38;
 const FUTILITY_HISTORY_DIVISOR: i32 = 131;
 
 /// Late move pruning is used up to this many plies above the leaves.
-const LATE_MOVE_MAX_DEPTH: i32 = 4;
+const LATE_MOVE_MAX_DEPTH: i32 = 8;
 
 /// For that, this many moves plus so many times the depth squared are
 /// looked at, divided by the last number when not improving.
-const LATE_MOVE_BASE: f32 = 7.55;
-const LATE_MOVE_DEPTH: f32 = 1.15;
-const LATE_MOVE_NOT_IMPROVING: f32 = 1.82;
+const LATE_MOVE_BASE: f32 = 7.95;
+const LATE_MOVE_DEPTH: f32 = 1.04;
+const LATE_MOVE_NOT_IMPROVING: f32 = 1.80;
 
 /// Up to this many plies above the leaves, moves that lose too much
 /// material are skipped. Too much is this for quiet moves, times the
@@ -258,6 +267,10 @@ const EXCHANGE_CAPTURE: i32 = 111;
 /// The quiescence search skips a capture that would still leave the score
 /// this far below alpha.
 const CAPTURE_MARGIN: i32 = 160;
+
+/// With two or more of its pieces attacked by something cheaper, a side
+/// can't save them all. So standing pat then counts for this much less.
+const TWO_HANGING: i32 = 89;
 
 /// An even trade isn't tried either if the score is this far below alpha.
 const EVEN_TRADE_MARGIN: i32 = 47;
@@ -303,7 +316,7 @@ const LMR_DOUBT_MAX: i32 = 684;
 
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
-const LMR_HISTORY: i32 = 9_796;
+const LMR_HISTORY: i32 = 9_844;
 const LMR_CAPTURE_HISTORY: i32 = 7_467;
 
 /// Less deep once the opponent had more good answers than this, here or in
@@ -314,7 +327,7 @@ const LMR_ANSWERED: i32 = 1_007;
 /// Less deep where a move will probably refute the position anyway, and
 /// deeper for a move that did so in a sister position.
 const LMR_LIKELY_CUT: i32 = 838;
-const LMR_KILLER: i32 = 863;
+const LMR_KILLER: i32 = 905;
 
 /// When a reduced search beats alpha, the full one goes a ply deeper than
 /// planned if the score is this much above the best so far, and a ply less
@@ -437,7 +450,7 @@ pub struct Memory {
     pub table: TranspositionTable,
     /// One for each thread. The first is the one that plays the move.
     threads: Vec<Learnt>,
-    /// The endgame tables, if there are any. Shared too.
+    /// The endgame tables, if there are any.
     pub tables: Option<Arc<Tables>>,
 }
 
@@ -451,7 +464,7 @@ struct Learnt {
 impl Learnt {
     fn new() -> Learnt {
         Learnt {
-            history: History::new(),
+            history: History::experienced(),
             correction: Correction::new(),
         }
     }
@@ -484,7 +497,7 @@ impl Memory {
     pub fn clear(&mut self) {
         self.table.clear();
         for learnt in &mut self.threads {
-            learnt.history.clear();
+            learnt.history = History::experienced();
             learnt.correction.clear();
         }
     }
@@ -771,15 +784,17 @@ pub fn deepen(
     for learnt in &mut memory.threads {
         learnt.history.new_search();
     }
+    let table = &memory.table;
+    let mut tables = memory.tables.as_deref();
     // If the endgame tables know this position, only look at the moves that
     // keep the result. From there on every win looks the same to the tables,
     // but the search can tell which one is closer.
-    let mut tables = memory.tables.as_deref();
-    if let Some(best) = tables.and_then(|t| t.best_moves(board, has_repeated(board, earlier))) {
+    if let Some(known) = tables
+        && let Some(best) = known.best_moves(board, has_repeated(board, earlier))
+    {
         moves.retain(|mv| best.contains(&mv));
         tables = None;
     }
-    let table = &memory.table;
     let (first, helpers) = memory.threads.split_first_mut().unwrap();
     if helpers.is_empty() {
         let mut state = SearchState::new(board, earlier, limits, table, first, control);
@@ -806,8 +821,8 @@ pub fn deepen(
                     ..Limits::depth(MAX_DEPTH)
                 };
                 let mut state = SearchState::new(board, earlier, limits, table, learnt, helping);
-                state.count = Some(count);
                 state.tables = tables;
+                state.count = Some(count);
                 deepen_alone(board, moves, state, |_| {});
             });
         }
@@ -1263,9 +1278,12 @@ fn alpha_beta(
         && !in_check
         && let Some(earlier) = earlier
         && let Some((mv, danger)) = state.quiet[ply as usize - 1]
+        && let Some(played) = last
     {
         let side = board.side_to_move.flip();
-        state.history.judge(side, mv, danger, -eval - earlier);
+        let before = state.before(ply - 1);
+        let gain = -eval - earlier;
+        state.history.judge(side, mv, danger, played, before, gain);
     }
 
     // The move that led here was searched less deeply than planned, because
@@ -1285,13 +1303,15 @@ fn alpha_beta(
         }
     }
 
+    let mut clues = Clues::default();
     if !exact
         && whole
         && !main_line
         && !in_check
         && !is_certain(beta)
         && board.has_pieces(board.side_to_move)
-        && let Some(score) = settle_early(board, danger, depth, beta, ply, estimate, state)
+        && let Some(score) =
+            settle_early(board, danger, depth, beta, ply, estimate, &mut clues, state)
     {
         return score;
     }
@@ -1314,15 +1334,24 @@ fn alpha_beta(
     let ply_index = (ply as usize).min(MAX_PLY - 1);
     let killers = state.killers[ply_index];
     let before = state.before(ply);
-    let threats = board.threats_by(board.side_to_move.flip());
+    let threats = clues
+        .threats
+        .unwrap_or_else(|| board.threats_by(board.side_to_move.flip()));
     let attacked = threats.attacked;
     let here = state.history.here(board, before, attacked);
+    let attacking = board.attacking_squares(&threats);
     let mut scores = List::new();
     for &mv in &moves {
         let score = if first == Some(mv) {
             TABLE_MOVE
         } else {
-            order_score(board, mv, killers, state.history, &here, &threats)
+            let score = order_score(board, mv, killers, state.history, &here, &threats);
+            if is_quiet(mv) && score < KILLER_2 {
+                let attacks = attack(board, mv, &attacking) + score;
+                attacks + (clues.target == Some(mv.from())) as i32 * LOST_BY_PASSING
+            } else {
+                score
+            }
         };
         scores.push(score);
     }
@@ -1595,6 +1624,9 @@ fn alpha_beta(
 /// Only for positions where a yes or no is enough, and where the side to
 /// move has more than pawns: in pawn endings having to move can cost
 /// everything.
+///
+/// What it finds out about the position on the way is left in `clues`.
+#[allow(clippy::too_many_arguments)]
 fn settle_early(
     board: &Board,
     danger: &KingDanger,
@@ -1602,6 +1634,7 @@ fn settle_early(
     beta: i32,
     ply: i32,
     estimate: Estimate,
+    clues: &mut Clues,
     state: &mut SearchState,
 ) -> Option<i32> {
     let Estimate {
@@ -1612,6 +1645,13 @@ fn settle_early(
         likely_cut,
     } = estimate;
 
+    let mut hanging = || {
+        let threats = clues
+            .threats
+            .get_or_insert_with(|| board.threats_by(board.side_to_move.flip()));
+        !board.hanging(threats).is_empty()
+    };
+
     // Razoring.
     if depth <= RAZORING_MAX_DEPTH && likely + RAZORING_BASE + RAZORING_MARGIN * depth < beta {
         let score = quiescence(board, danger, beta - 1, beta, ply, Some(network), state);
@@ -1621,9 +1661,11 @@ fn settle_early(
     }
 
     // Reverse futility.
+    let safe = likely - REVERSE_FUTILITY_MARGIN * (depth - improving as i32);
     if depth <= REVERSE_FUTILITY_MAX_DEPTH
-        && likely - REVERSE_FUTILITY_MARGIN * (depth - improving as i32) >= beta
+        && safe >= beta
         && !is_certain(likely)
+        && (safe >= beta + REVERSE_FUTILITY_HANGING || !hanging())
     {
         // The evaluation is only a guess, so don't promise all of it.
         return Some((likely + beta) / 2);
@@ -1637,6 +1679,7 @@ fn settle_early(
         && likely >= beta
         && state.played[ply as usize - 1].is_some()
         && board.halfmove_clock < TT_MAX_CLOCK
+        && (likely >= beta + NULL_MOVE_HANGING || !hanging())
     {
         let mut next = board.clone();
         next.pass();
@@ -1663,6 +1706,14 @@ fn settle_early(
             // allow it when the other side really moves.
             return Some(if is_certain(score) { beta } else { score });
         }
+        // Why not? If the answer was a capture, the piece there had better
+        // move.
+        clues.target = state
+            .tt
+            .get(next.hash(), ply + 1)
+            .and_then(|entry| entry.best_move)
+            .filter(|mv| mv.is_capture())
+            .map(|mv| mv.to());
     }
 
     None
@@ -1682,6 +1733,16 @@ struct Estimate {
     improving: bool,
     /// See `alpha_beta`.
     likely_cut: bool,
+}
+
+/// What is found out while trying to answer without going through the moves,
+/// and is useful for ordering them.
+#[derive(Default)]
+struct Clues {
+    /// What the opponent attacks.
+    threats: Option<Threats>,
+    /// Where the opponent would capture something after a pass.
+    target: Option<Square>,
 }
 
 /// What a score says that a search with this window came up with.
@@ -1789,6 +1850,13 @@ fn quiescence(
             Some(entry) if !exact && !is_certain(entry.score) => entry.refine(eval),
             _ => eval,
         };
+        // Only looked at where it can make a difference, because it takes time.
+        if !exact && best >= beta && best < beta + TWO_HANGING {
+            let threats = board.threats_by(board.side_to_move.flip());
+            if board.hanging(&threats).count() >= 2 {
+                best -= TWO_HANGING;
+            }
+        }
         if best >= beta {
             // The evaluation is only a guess, so don't promise all of it.
             if !exact && !is_certain(best) && !is_certain(beta) {
@@ -1968,7 +2036,11 @@ const CAPTURE_HISTORY: i32 = 116;
 /// How much it counts, on the scale of the history, that a piece gets away
 /// from something cheaper. By kind of piece; the king is never in danger
 /// this way, and nothing is cheaper than a pawn.
-const THREAT: [i32; 6] = [0, 2_900, 2_900, 5_900, 8_800, 0];
+const THREAT: [i32; 6] = [0, 3_100, 3_100, 6_400, 9_500, 0];
+/// The same for a move that attacks something worth more.
+const ATTACK: i32 = 2_849;
+/// The same for a piece that the opponent would take after a pass.
+const LOST_BY_PASSING: i32 = 4_742;
 /// Below any history score, which is the sum of three numbers of at most
 /// 16,384 either way, and of the points for threats.
 const LOSING_CAPTURE: i32 = -80_000;
@@ -2031,6 +2103,13 @@ fn safety(board: &Board, mv: Move, threats: &Threats) -> i32 {
     let danger = threats.by_cheaper[kind];
     let saved = danger.contains(mv.from()) as i32 - danger.contains(mv.to()) as i32;
     saved * THREAT[kind]
+}
+
+/// Points for a quiet move that attacks something worth more than the piece
+/// itself. `attacking` holds the squares where that is so.
+fn attack(board: &Board, mv: Move, attacking: &ByKind) -> i32 {
+    let kind = board.piece_on(mv.from()).unwrap().kind.index();
+    attacking[kind].contains(mv.to()) as i32 * ATTACK
 }
 
 /// MVV-LVA: most valuable victim, least valuable attacker. The victim
@@ -2547,6 +2626,32 @@ mod tests {
             assert!(scores[i] <= last);
             last = scores[i];
         }
+    }
+
+    #[test]
+    fn finds_hanging_pieces() {
+        // The pawn attacks the knight. The rook attacks the bishop, but that
+        // is worth less than a rook.
+        let b = Board::from_fen("4k3/8/8/4p3/3N4/r2B4/8/4K3 w - - 0 1").unwrap();
+        let hanging = b.hanging(&b.threats_by(Color::Black));
+        assert_eq!(hanging.count(), 1);
+        assert!(hanging.contains(b.parse_move("d4b3").unwrap().from()));
+    }
+
+    #[test]
+    fn attacks_on_bigger_pieces_get_points() {
+        let b = Board::from_fen("4k3/8/3q4/8/8/8/2P5/1N2K2R w - - 0 1").unwrap();
+        let attacking = b.attacking_squares(&b.threats_by(Color::Black));
+        let points = |mv| attack(&b, b.parse_move(mv).unwrap(), &attacking);
+        // From h6 the rook attacks the queen, and the knight not yet.
+        assert_eq!(points("h1h6"), ATTACK);
+        assert_eq!(points("b1c3"), 0);
+        // A pawn attacks to both sides, but not round the edge.
+        let b = Board::from_fen("4k3/8/7n/8/P5P1/8/8/4K3 w - - 0 1").unwrap();
+        let attacking = b.attacking_squares(&b.threats_by(Color::Black));
+        let points = |mv| attack(&b, b.parse_move(mv).unwrap(), &attacking);
+        assert_eq!(points("g4g5"), ATTACK);
+        assert_eq!(points("a4a5"), 0);
     }
 
     #[test]

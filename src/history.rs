@@ -18,8 +18,8 @@
 //! just attacked that knight. All three scores added up are the guess.
 //!
 //! A move also gains when nothing works against it, though only as a reply
-//! and as a follow-up. And it gains or loses a little on its own when the
-//! evaluation right after it is better or worse than before.
+//! and as a follow-up. And all three gain or lose a little when the
+//! evaluation right after the move is better or worse than before.
 //!
 //! The search uses it twice: to try the promising moves first, and to
 //! decide how closely to look at the later ones.
@@ -30,7 +30,8 @@
 //!
 //! It is all kept from one move of the game to the next, because a good
 //! reply is usually still good two plies later. In very fast games there
-//! would hardly be time to learn it again.
+//! would hardly be time to learn it again. For the same reason a game
+//! doesn't start from nothing, but from what usually worked in others.
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
@@ -49,8 +50,12 @@ const BONUS_MAX: i32 = 1_659;
 
 /// How much a move counts for every 16 centipawns that it changes the
 /// evaluation, up to the maximum. Not much, as that is only a first guess.
-const GAIN_BONUS: i32 = 54;
+const GAIN_BONUS: i32 = 52;
 const GAIN_BONUS_MAX: i32 = 412;
+
+/// The same for the move as a reply and as a follow-up.
+const GAIN_REPLY: i32 = 49;
+const GAIN_REPLY_MAX: i32 = 354;
 
 /// Kinds of piece (of both colors) times squares.
 const PLAYED: usize = 12 * 64;
@@ -96,6 +101,11 @@ pub struct History {
     captures: Vec<[i16; 6]>,
 }
 
+/// What the moves scored on average at the end of 1,000 games that Mayfly
+/// played against itself, times 2.5: all of `alone`, then `after`, then
+/// `captures`, in two bytes each.
+static LEARNT: &[u8] = include_bytes!("history.bin");
+
 /// The part of the history that matters in one position. Finding it takes
 /// time, so that is done once for all the moves.
 pub struct Here<'a> {
@@ -132,9 +142,18 @@ impl History {
         }
     }
 
-    /// Forgets everything, for a new game.
-    pub fn clear(&mut self) {
-        *self = History::new();
+    /// To start a game with: what usually works in any game. A very fast one
+    /// leaves little time to find that out.
+    pub fn experienced() -> History {
+        let mut history = History::new();
+        let alone = history.alone.iter_mut().flatten().flatten().flatten();
+        let after = history.after.iter_mut().flatten();
+        let captures = history.captures.iter_mut().flatten();
+        let scores = alone.chain(after).chain(captures);
+        for (score, bytes) in scores.zip(LEARNT.as_chunks().0) {
+            *score = i16::from_le_bytes(*bytes);
+        }
+        history
     }
 
     /// Call at the start of every search. The scores of moves on their own
@@ -193,12 +212,25 @@ impl History {
         }
     }
 
-    /// `side` played the quiet move `mv`, and its position got better by
-    /// `gain` centipawns at first sight. `danger` is as in the function.
-    pub fn judge(&mut self, side: Color, mv: Move, danger: usize, gain: i32) {
+    /// `side` played the quiet move `mv` after the moves in `before`, and its
+    /// position got better by `gain` centipawns at first sight. `danger` is
+    /// as in the function, and `played` is the same move.
+    pub fn judge(
+        &mut self,
+        side: Color,
+        mv: Move,
+        danger: usize,
+        played: Played,
+        before: Before,
+        gain: i32,
+    ) {
         let bonus = (gain * GAIN_BONUS / 16).clamp(-GAIN_BONUS_MAX, GAIN_BONUS_MAX);
         let scores = &mut self.alone[side.index()][danger];
         adjust(&mut scores[mv.from().index()][mv.to().index()], bonus);
+        let bonus = (gain * GAIN_REPLY / 16).clamp(-GAIN_REPLY_MAX, GAIN_REPLY_MAX);
+        for earlier in before.into_iter().flatten() {
+            adjust(&mut self.after[earlier.index()][played.index()], bonus);
+        }
     }
 
     /// Nothing worked against the quiet move `last`, which came after `before`.
@@ -281,8 +313,18 @@ mod tests {
             history.score(&board, quiet(&board, "b1c3"), [None; 2], Bitboard::EMPTY),
             0
         );
-        history.clear();
-        assert_eq!(history.score(&board, good, [None; 2], Bitboard::EMPTY), 0);
+    }
+
+    #[test]
+    fn starts_with_what_usually_works() {
+        assert_eq!(
+            LEARNT.len(),
+            2 * (2 * 4 * 64 * 64 + PLAYED * PLAYED + PLAYED * 6)
+        );
+        let history = History::experienced();
+        let board = Board::startpos();
+        let score = |mv| history.score(&board, quiet(&board, mv), [None; 2], Bitboard::EMPTY);
+        assert!(score("g1f3") > score("f2f3"));
     }
 
     #[test]
@@ -290,11 +332,18 @@ mod tests {
         let board = Board::startpos();
         let (up, down) = (quiet(&board, "g1f3"), quiet(&board, "a2a3"));
         let mut history = History::new();
-        history.judge(Color::White, up, 0, 30);
-        history.judge(Color::White, down, 0, -5_000);
+        let earlier = [Some(Played::new(&board, down)), None];
+        let mut judge = |mv, gain| {
+            let played = Played::new(&board, mv);
+            history.judge(Color::White, mv, 0, played, earlier, gain);
+        };
+        judge(up, 30);
+        judge(down, -5_000);
         let score = |mv| history.score(&board, mv, [None; 2], Bitboard::EMPTY);
         assert_eq!(score(up), 30 * GAIN_BONUS / 16);
         assert_eq!(score(down), -GAIN_BONUS_MAX);
+        let as_reply = history.score(&board, up, earlier, Bitboard::EMPTY);
+        assert_eq!(as_reply, score(up) + 30 * GAIN_REPLY / 16);
     }
 
     #[test]
