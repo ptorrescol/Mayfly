@@ -1,45 +1,77 @@
 name: Release
 
 # Pushing a tag like v0.1.0 builds the engine and publishes it. Started by
-# hand it does the same, except for the publishing.
+# hand it only builds, and the files are on the page of that run.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - system: windows-latest
+            file: mayfly-windows-x64.exe
+            normal: target/release/mayfly.exe
+          - system: ubuntu-latest
+            file: mayfly-linux-x64
+            normal: target/release/mayfly
+    runs-on: ${{ matrix.system }}
     defaults:
       run:
         shell: bash
     env:
-      # So that it runs without the Visual C++ runtime installed.
+      # So that it runs without the Visual C++ runtime installed, and on any
+      # Linux.
       RUSTFLAGS: -C target-feature=+crt-static
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup component add llvm-tools
       - run: cargo test --release
       - run: cargo build --release
-      # A single program that picks the fastest code for the processor.
-      - run: |
-          name="mayfly-${GITHUB_REF_NAME//\//-}-windows-x64"
-          echo "NAME=$name" >> "$GITHUB_ENV"
-          .github/build-release.sh "$name.exe"
-      - run: .github/compare.sh target/release/mayfly.exe "./$NAME.exe"
+      # A single program that picks the fastest code for the processor. The
+      # name has no version, so that a link to the newest release always works.
+      - run: .github/build-release.sh ${{ matrix.file }}
+      - run: .github/compare.sh ${{ matrix.normal }} ./${{ matrix.file }}
+      - run: ./${{ matrix.file }} bench
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+
+  # Only when both have worked.
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
       # Making the release on GitHub's website also pushes a tag, so it may
       # exist already. Then it only needs the files and the notes.
-      - if: github.ref_type == 'tag'
-        run: |
+      - run: |
           title="Mayfly $GITHUB_REF_NAME"
           notes=.github/release-notes.md
+          # A tag like v1.1.0-ccrl is for a special version. Links to the newest
+          # release keep pointing to the normal one.
+          latest=true
+          if [[ $GITHUB_REF_NAME == *-* ]]; then latest=false; fi
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$NAME.exe" --clobber
-            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"
+            gh release upload "$GITHUB_REF_NAME" files/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes" --latest="$latest"
           else
-            gh release create "$GITHUB_REF_NAME" "$NAME.exe" --verify-tag --title "$title" --notes-file "$notes"
+            gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "$title" --notes-file "$notes" --latest="$latest"
           fi
