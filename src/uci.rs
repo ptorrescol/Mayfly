@@ -25,12 +25,13 @@
 //! position after g1f3 and "go ponder". If the opponent plays g1f3 it
 //! sends "ponderhit", and otherwise "stop" and the real position.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::bench;
 use crate::board::Board;
 use crate::book::Book;
 use crate::eval;
@@ -58,16 +59,35 @@ commands:
   ponderhit  the opponent played the expected move
   stop       stop thinking and print the best move
   perft <depth>
+  bench      test how fast this computer searches
   eval       show the static evaluation
   d          show the board
   quit
 from a GUI: uci, isready, ucinewgame, setoption name <option> value <value>";
 
-/// Reads and answers commands until "quit" or the end of the input.
+/// Shown to people who start Mayfly by itself, for example with a double
+/// click.
+const HINT: &str = "\
+Mayfly works, but it has no board of its own. To play against it, add this
+file as a UCI engine to a chess program such as Cute Chess, Arena or
+En Croissant.
+
+You can also type commands here: 'bench' tests the speed, 'help' lists the
+others and 'quit' closes Mayfly.";
+
+/// Reads and answers commands until "quit" or the end of the input. With
+/// `mayfly bench` it only runs the speed test.
 pub fn run() {
     // Read the network now rather than on the first move's clock.
     nnue::prepare();
     println!("Mayfly {}", env!("CARGO_PKG_VERSION"));
+    if std::env::args().nth(1).as_deref() == Some("bench") {
+        bench::run();
+        return;
+    }
+    if io::stdin().is_terminal() {
+        println!("{HINT}");
+    }
 
     // Every search locks the memory until it's done, and there is only one
     // search at a time, so nobody ever waits for it.
@@ -181,6 +201,10 @@ pub fn run() {
                 Ok(depth) => run_perft(&game.board, depth),
                 Err(_) => println!("info string error: depth must be a number"),
             },
+            ["bench"] => {
+                stop(&mut running);
+                bench::run();
+            }
             ["eval"] => print_eval(&game.board),
             ["help"] => println!("{HELP}"),
             _ => println!("info string unknown command: {line} (try 'help')"),
