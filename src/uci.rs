@@ -75,7 +75,7 @@ pub fn run() {
     let mut game = Game::new();
     let mut running: Option<Search> = None;
     let mut book = Book::built_in();
-    let mut use_book = true;
+    let mut use_book = false;
     for line in io::stdin().lock().split(b'\n') {
         let Ok(line) = line else { break };
         // Paths can come in any encoding. That's no reason to stop.
@@ -100,7 +100,7 @@ pub fn run() {
                 );
                 // Only tells the GUI that we can. It decides when to ponder.
                 println!("option name Ponder type check default false");
-                println!("option name OwnBook type check default true");
+                println!("option name OwnBook type check default false");
                 println!("option name BookFile type string default <empty>");
                 println!("option name SyzygyPath type string default <empty>");
                 println!("uciok");

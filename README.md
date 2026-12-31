@@ -125,8 +125,8 @@ These are the settings you can change there:
 
 - `Hash`: the size of the transposition table in MB (256 by default)
 - `Ponder`: Mayfly can also think on the opponent's time. Turn this on in your chess program.
-- `OwnBook`: play the first moves from the opening book (on by default)
-- `BookFile`: the path of another Polyglot book to use instead of the built-in one
+- `OwnBook`: play the first moves from the opening book (off by default, because rankings use their own openings)
+- `BookFile`: the path of another Polyglot book to use instead of the built-in one, when `OwnBook` is on
 - `SyzygyPath`: the folder with your [endgame tables](#endgame-tables), if you have any
 
 ## Technical details

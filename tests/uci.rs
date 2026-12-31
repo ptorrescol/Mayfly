@@ -134,6 +134,7 @@ fn opening_book() {
 
     let mut engine = Engine::ours();
     engine.send(&format!("setoption name BookFile value {}", path.display()));
+    engine.send("setoption name OwnBook value true");
     engine.send("position startpos");
     engine.send("go wtime 1000 btime 1000");
     assert_eq!(engine.best_move(), ("a2a4".to_string(), None));
