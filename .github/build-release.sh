@@ -9,6 +9,9 @@
 # it searches a few positions, and the second one is built with those counts
 # (this is called profile-guided optimization). It all plays the same moves
 # as a normal build, only faster.
+#
+# Except on Windows: there the counts make this version 10% slower, so it
+# goes without them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,12 +46,16 @@ count() {
 }
 
 newer=-Ctarget-cpu=x86-64-v3
+use=()
 mkdir "$work/counting" "$work/fast"
-count newer "$newer"
-count older
-"$tools/llvm-profdata" merge -o "$work/counts.profdata" "$work"/counts/*.profraw
+if [ ! -d /c/Windows ]; then
+    count newer "$newer"
+    count older
+    "$tools/llvm-profdata" merge -o "$work/counts.profdata" "$work"/counts/*.profraw
+    use=("-Cprofile-use=$work/counts.profdata")
+fi
 
-library newer fast "$newer" "-Cprofile-use=$work/counts.profdata"
-library older fast "-Cprofile-use=$work/counts.profdata"
+library newer fast "$newer" "${use[@]}"
+library older fast "${use[@]}"
 build .github/start.rs -Clto=fat -Cstrip=symbols -o "$output" \
     --extern "newer=$work/fast/libnewer.rlib" --extern "older=$work/fast/libolder.rlib"
