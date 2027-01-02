@@ -124,6 +124,24 @@ fn handshake() {
     assert!(engine.child.wait().unwrap().success());
 }
 
+/// `mayfly bench` ends by itself, and always visits the same positions.
+#[test]
+fn bench() {
+    let run = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_mayfly"))
+            .arg("bench")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let words: Vec<&str> = text.lines().last().unwrap().split(' ').collect();
+        assert_eq!((words[1], words[3]), ("nodes", "nps"), "{text}");
+        words[0].parse::<u64>().unwrap()
+    };
+    assert_eq!(run(), run());
+}
+
 #[test]
 fn opening_book() {
     // One entry: 1. a4 from the starting position.

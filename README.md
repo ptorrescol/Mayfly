@@ -119,7 +119,7 @@ Some ideas didn't make it because they gave no gain: counting attackers near the
 
 Mayfly has no board of its own. To play against it, you need a chess program that supports UCI engines, such as Cute Chess, Arena or En Croissant.
 
-There are two Windows versions on the [releases page](https://github.com/ptorrescol/Mayfly/releases). Take the first one, `windows-x64`. If it doesn't start, your processor is probably from before about 2013. Then take `windows-x64-older-pcs`, which plays the same but is a little slower. Add the file to that program. On other systems, [build it yourself](#building-it).
+Download the Windows version from the [releases page](https://github.com/ptorrescol/Mayfly/releases) and add the file to that program. It runs on every 64-bit PC and picks the fastest code for its processor by itself. On other systems, [build it yourself](#building-it).
 
 These are the settings you can change there:
 
@@ -194,7 +194,7 @@ Code: `tables.rs`, `mapping.rs`
 
 ### Building it
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.88 or newer.
+You need [Rust](https://www.rust-lang.org/tools/install) 1.89 or newer.
 
 ```sh
 cargo build --release
@@ -202,7 +202,7 @@ cargo build --release
 
 The engine is then `target/release/mayfly` (`mayfly.exe` on Windows).
 
-The downloads are a little faster than that, with the same moves. They are built twice: the first version counts which parts of the program run most, and the compiler uses that for the second. `.github/build-release.sh` does it, and needs `rustup component add llvm-tools`.
+The download is a little faster than that, with the same moves. It holds the engine twice, for processors with and without AVX2. Both are built twice: the first version counts which parts of the program run most, and the compiler uses that for the second. `.github/build-release.sh` does it, and needs `rustup component add llvm-tools`.
 
 ### Using it by hand
 
