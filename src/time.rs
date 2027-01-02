@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 /// Time kept back for the delay between the engine printing its move and
 /// the GUI stopping the clock. Losing a few milliseconds of thinking
-/// costs nothing compared with losing the game on time.
-const OVERHEAD: Duration = Duration::from_millis(10);
+/// costs nothing compared with losing the game on time. The user can ask
+/// for more, see `parse_go` in `uci.rs`.
+pub const OVERHEAD: Duration = Duration::from_millis(10);
 
 /// The last part of the clock, which is never planned for thinking. With
 /// an increment it only has to cover the odd hiccup of the computer.

@@ -41,7 +41,7 @@ use crate::perft::divide;
 use crate::psqt::{MAX_PHASE, Score};
 use crate::search::{self, Control, Limits, Memory, SearchResult};
 use crate::tables::Tables;
-use crate::time::TimeBudget;
+use crate::time::{self, TimeBudget};
 use crate::tt::{self, TranspositionTable};
 use crate::types::{Color, Square};
 
@@ -96,6 +96,7 @@ pub fn run() {
     let mut running: Option<Search> = None;
     let mut book = Book::built_in();
     let mut use_book = false;
+    let mut overhead = time::OVERHEAD;
     for line in io::stdin().lock().split(b'\n') {
         let Ok(line) = line else { break };
         // Paths can come in any encoding. That's no reason to stop.
@@ -123,6 +124,10 @@ pub fn run() {
                 println!("option name OwnBook type check default false");
                 println!("option name BookFile type string default <empty>");
                 println!("option name SyzygyPath type string default <empty>");
+                println!(
+                    "option name Move Overhead type spin default {} min 0 max 5000",
+                    time::OVERHEAD.as_millis()
+                );
                 println!("uciok");
             }
             ["isready"] => println!("readyok"),
@@ -135,21 +140,23 @@ pub fn run() {
                 Ok(g) => game = g,
                 Err(e) => println!("info string error: {e}"),
             },
-            ["go", rest @ ..] => match parse_go(rest, game.board.side_to_move, received) {
-                Ok(go) => {
-                    stop(&mut running);
-                    if use_book
-                        && go.is_game_move()
-                        && let Some(mv) = book.pick(&game.board)
-                    {
-                        println!("info string book move");
-                        println!("bestmove {mv}");
-                        continue;
+            ["go", rest @ ..] => {
+                match parse_go(rest, game.board.side_to_move, received, overhead) {
+                    Ok(go) => {
+                        stop(&mut running);
+                        if use_book
+                            && go.is_game_move()
+                            && let Some(mv) = book.pick(&game.board)
+                        {
+                            println!("info string book move");
+                            println!("bestmove {mv}");
+                            continue;
+                        }
+                        running = Some(Search::start(&game, go, received, &memory));
                     }
-                    running = Some(Search::start(&game, go, received, &memory));
+                    Err(e) => println!("info string error: {e}"),
                 }
-                Err(e) => println!("info string error: {e}"),
-            },
+            }
             ["stop"] => stop(&mut running),
             ["ponderhit"] => {
                 if let Some(search) = &running {
@@ -176,6 +183,14 @@ pub fn run() {
                         memory.lock().unwrap().set_threads(count);
                     }
                     Err(_) => println!("info string error: Threads must be a number"),
+                }
+            }
+            ["setoption", "name", a, b, "value", value]
+                if a.eq_ignore_ascii_case("move") && b.eq_ignore_ascii_case("overhead") =>
+            {
+                match value.parse::<u64>() {
+                    Ok(ms) => overhead = Duration::from_millis(ms.min(5_000)),
+                    Err(_) => println!("info string error: Move Overhead must be a number"),
                 }
             }
             ["setoption", "name", name, "value", value] if name.eq_ignore_ascii_case("ownbook") => {
@@ -307,8 +322,14 @@ impl Go {
     }
 }
 
-/// Parses the arguments of a "go" command.
-fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String> {
+/// Parses the arguments of a "go" command. `overhead` is the time that goes
+/// by between our move and the moment the GUI stops the clock.
+fn parse_go(
+    args: &[&str],
+    side: Color,
+    received: Instant,
+    overhead: Duration,
+) -> Result<Go, String> {
     let mut limits = Limits::depth(search::MAX_DEPTH);
     let mut limited = false;
     // UCI doesn't say what a bare "go" means; engines take it as infinite.
@@ -367,12 +388,16 @@ fn parse_go(args: &[&str], side: Color, received: Instant) -> Result<Go, String>
             ponder,
         });
     }
+    // What goes beyond the usual delay is lost on every move, so it's as if
+    // we never had it.
+    let extra = overhead.saturating_sub(time::OVERHEAD);
+    let usable = |time: Duration| time.saturating_sub(extra);
     limits.budget = match (move_time, left[side.index()]) {
-        (Some(time), _) => Some(TimeBudget::move_time(received, time)),
+        (Some(time), _) => Some(TimeBudget::move_time(received, usable(time))),
         (None, Some(left)) => Some(TimeBudget::from_clock(
             received,
-            left,
-            increment[side.index()],
+            usable(left),
+            usable(increment[side.index()]),
             moves_to_go,
         )),
         (None, None) => None,
@@ -535,7 +560,7 @@ mod tests {
 
     fn go(args: &str) -> Result<Go, String> {
         let words: Vec<&str> = args.split_whitespace().collect();
-        parse_go(&words, Color::White, Instant::now())
+        parse_go(&words, Color::White, Instant::now(), time::OVERHEAD)
     }
 
     #[test]
