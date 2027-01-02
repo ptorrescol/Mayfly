@@ -28,7 +28,7 @@ const RESERVE_NO_INCREMENT: Duration = Duration::from_millis(100);
 /// How many more moves we pretend the game will last, unless the GUI says
 /// more time is coming sooner. The time left is divided by this again on
 /// every move, so it shrinks but never runs out.
-const MOVES_TO_GO: u32 = 21;
+const MOVES_TO_GO: u32 = 13;
 
 /// How the soft limit changes, in percent, with the number of depths in a
 /// row that have agreed on the best move: fewer than 2, 4, 6, or more.
@@ -46,7 +46,7 @@ const DROP_PERCENT: u32 = 140;
 const RECAPTURE_PERCENT: u32 = 8;
 
 /// The hard limit, in percent of the soft one.
-const HARD_PERCENT: u32 = 290;
+const HARD_PERCENT: u32 = 200;
 
 /// What a finished depth says about how difficult the choice is.
 #[derive(Debug, Clone, Copy, Default)]
@@ -103,8 +103,7 @@ impl TimeBudget {
     }
 
     /// A share of the time left on our clock plus the increment. A
-    /// slow depth may take almost three times that, but never more than half
-    /// the clock.
+    /// slow depth may take twice that, but never more than half the clock.
     ///
     /// `moves_to_go` is how many moves are left until the clock gets more
     /// time, in controls like 40 moves in 5 minutes. Time saved carries
@@ -187,10 +186,10 @@ mod tests {
 
     #[test]
     fn clock_share() {
-        let b = TimeBudget::from_clock(Instant::now(), ms(2_200), ms(0), None);
+        let b = TimeBudget::from_clock(Instant::now(), ms(1_400), ms(0), None);
         assert_eq!(b.soft, ms(100));
-        assert_eq!(b.hard, ms(290));
-        let b = TimeBudget::from_clock(Instant::now(), ms(2_130), ms(100), None);
+        assert_eq!(b.hard, ms(200));
+        let b = TimeBudget::from_clock(Instant::now(), ms(1_330), ms(100), None);
         assert_eq!(b.soft, ms(200));
     }
 
@@ -282,12 +281,12 @@ mod tests {
         };
         let after = |spent| {
             let start = Instant::now() - ms(spent);
-            TimeBudget::from_clock(start, ms(440_100), ms(0), None)
+            TimeBudget::from_clock(start, ms(273_100), ms(0), None)
         };
         assert!(after(5_000).allows_next_depth(settled));
         assert!(!after(15_000).allows_next_depth(settled));
         assert!(after(15_000).allows_next_depth(Outlook::default()));
-        // Past the hard limit of a minute there is no question.
+        // Past the hard limit of 42 seconds there is no question.
         assert!(!after(70_000).allows_next_depth(Outlook::default()));
         assert!(after(70_000).out_of_time());
         let empty = TimeBudget::from_clock(Instant::now(), ms(0), ms(0), None);
