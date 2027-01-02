@@ -80,7 +80,7 @@ others and 'quit' closes Mayfly.";
 pub fn run() {
     // Read the network now rather than on the first move's clock.
     nnue::prepare();
-    println!("Mayfly {}", env!("CARGO_PKG_VERSION"));
+    println!("Mayfly Blitz {}", env!("CARGO_PKG_VERSION"));
     if std::env::args().nth(1).as_deref() == Some("bench") {
         bench::run();
         return;
@@ -108,7 +108,7 @@ pub fn run() {
         match words.as_slice() {
             [] => {}
             ["uci"] => {
-                println!("id name Mayfly {}", env!("CARGO_PKG_VERSION"));
+                println!("id name Mayfly Blitz {}", env!("CARGO_PKG_VERSION"));
                 println!("id author Pablo");
                 println!(
                     "option name Hash type spin default {} min 1 max {}",
