@@ -58,8 +58,12 @@ static FILE: &[u8] = include_bytes!("network.bin");
 const HEADER: usize = 64;
 /// Only so many of the sums, the first ones, look at the attacks.
 const WIDTH: usize = 256;
-/// One byte per weight: a row for each attack input.
-static THREATS: &[u8] = include_bytes!("threats.bin");
+/// One byte per weight: a row for each attack input. Starts at a multiple of
+/// 64 for the same reason as `Row`, which makes Mayfly about 1% faster.
+static THREATS: &[u8] = &Aligned(*include_bytes!("threats.bin")).0;
+
+#[repr(C, align(64))]
+struct Aligned<const N: usize>([u8; N]);
 
 /// The small layers: `SMALL_A` rows of `2 * HIDDEN` bytes for each bucket,
 /// then the 32-bit floats of each.
