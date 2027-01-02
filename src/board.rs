@@ -147,6 +147,10 @@ impl Board {
         self.mailbox[sq.index()]
     }
 
+    pub(crate) fn mailbox(&self) -> &[Option<Piece>; 64] {
+        &self.mailbox
+    }
+
     /// All pieces of one kind, both colors.
     pub fn kind(&self, kind: PieceKind) -> Bitboard {
         self.pieces[kind.index()]

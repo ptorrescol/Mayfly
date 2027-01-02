@@ -20,6 +20,7 @@ pub mod psqt;
 pub mod search;
 pub mod see;
 pub mod tables;
+mod threats;
 pub mod time;
 pub mod tt;
 pub mod types;

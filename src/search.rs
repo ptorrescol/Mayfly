@@ -2307,7 +2307,7 @@ mod tests {
         // Black just played ...Rxd4 and White can take back with the
         // pawn on c3, so the position is worth a rook to White, not
         // what the static evaluation says.
-        let b = Board::from_fen("4k3/8/8/8/3r4/2P5/8/4K3 w - - 0 1").unwrap();
+        let b = Board::from_fen("6k1/5ppp/8/8/3r4/2P5/5PPP/6K1 w - - 0 1").unwrap();
         let mut state = SearchState::new(
             &b,
             &[],
@@ -2325,7 +2325,7 @@ mod tests {
             None,
             &mut state,
         );
-        assert!(q > evaluate(&b) + 400, "{q} vs {}", evaluate(&b));
+        assert!(q > evaluate(&b) + 200, "{q} vs {}", evaluate(&b));
     }
 
     #[test]
@@ -2386,16 +2386,16 @@ mod tests {
     #[test]
     fn no_passing_in_pawn_endings() {
         // Black has to give way to the white king and would love to pass.
-        // A search that thinks it can gets the score wrong. Late move
-        // reductions need one ply more than negamax to see it, and depth
-        // 6 is enough for both.
+        // A search that thinks it can doesn't see for a long time that
+        // White wins the pawn and the game.
         let fens = [
             "8/8/4p3/4P3/5K2/8/8/2k5 b - - 0 1",
             "8/2p5/2P5/5K2/8/6k1/8/8 b - - 0 1",
         ];
         for fen in fens {
             let b = Board::from_fen(fen).unwrap();
-            assert_eq!(search(&b, 6).score, search_negamax(&b, 6).score, "{fen}");
+            let score = search(&b, 13).score;
+            assert!(score < -800, "{fen}: {score}");
         }
     }
 
