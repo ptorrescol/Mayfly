@@ -21,6 +21,15 @@ The main ideas behind it:
 - **It has its own opening book.** Mayfly checked 75,000 opening positions itself and prefers the moves it gets the best results with.
 - **It spends its second carefully.** Obvious moves are played almost at once, and difficult ones get more time.
 
+## Download
+
+| System | File |
+| --- | --- |
+| Windows | **[mayfly-windows-x64.exe](https://github.com/ptorrescol/Mayfly/releases/latest/download/mayfly-windows-x64.exe)** |
+| Linux | **[mayfly-linux-x64](https://github.com/ptorrescol/Mayfly/releases/latest/download/mayfly-linux-x64)** |
+
+It is a single file with everything inside, so there is nothing to install. It runs on every 64-bit Intel or AMD processor and picks the fastest code for it by itself. Add it to your chess program as a UCI engine; [how to use it](#how-to-use-it) has the steps.
+
 ## How it was built
 
 ### 1. The basics
@@ -122,9 +131,19 @@ Some ideas didn't make it because they gave no gain: counting attackers near the
 
 Mayfly has no board of its own. To play against it, you need a chess program that supports UCI engines, such as Cute Chess, Arena or En Croissant.
 
-Download the Windows version from the [releases page](https://github.com/ptorrescol/Mayfly/releases) and add the file to that program. It runs on every 64-bit PC and picks the fastest code for its processor by itself. On other systems, [build it yourself](#building-it).
+1. [Download](#download) the file for your system and put it in a folder where it can stay. On a Mac or an ARM processor, [build it yourself](#building-it).
+2. On Windows, your browser or Windows may warn you that it doesn't know the file, because the program isn't signed. If you trust it, choose to keep it, or "More info" and then "Run anyway". On Linux, allow it to run first: `chmod +x mayfly-linux-x64`.
+3. In your chess program, add a new engine and choose the file. If it asks for the protocol, it's UCI.
 
-These are the settings you can change there:
+To see whether it works and how fast it is on your computer, run the speed test in a terminal:
+
+```
+mayfly-windows-x64.exe bench
+```
+
+It takes a few seconds and ends with the number of positions it looked at and how many that is per second. The first number is the same on every computer.
+
+These are the settings you can change in your chess program:
 
 - `Hash`: the size of the transposition table in MB (16 by default)
 - `Ponder`: Mayfly can also think on the opponent's time. Turn this on in your chess program.
@@ -222,6 +241,7 @@ Times are in milliseconds. Besides the usual UCI commands there are a few extra 
 
 - `d` shows the board
 - `eval` shows the handwritten evaluation term by term, and the network's score
+- `bench` runs the speed test
 - `perft 5` counts all positions 5 moves deep, split by first move
 
 ### Tests
