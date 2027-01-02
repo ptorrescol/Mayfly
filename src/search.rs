@@ -211,31 +211,31 @@ const NULL_MOVE_MIN_DEPTH: i32 = 2;
 /// How much less deeply the position is searched after a pass: a fixed
 /// part, more the deeper the search is, and one ply more for every so many
 /// centipawns the side is ahead of what it needs.
-const NULL_MOVE_BASE: f32 = 3.45;
-const NULL_MOVE_PER_PLY: f32 = 0.341;
-const NULL_MOVE_EVAL_DIVISOR: f32 = 168.0;
+const NULL_MOVE_BASE: f32 = 3.43;
+const NULL_MOVE_PER_PLY: f32 = 0.345;
+const NULL_MOVE_EVAL_DIVISOR: f32 = 162.71;
 const NULL_MOVE_EVAL_MAX: f32 = 3.0;
 
 /// With a piece attacked by something cheaper, passing is only tried when
 /// the side is this far ahead of what it needs.
-const NULL_MOVE_HANGING: i32 = 113;
+const NULL_MOVE_HANGING: i32 = 104;
 
 /// Reverse futility pruning is used up to this many plies above the leaves.
 const REVERSE_FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far ahead a side has to be for that, for every ply still to go.
-const REVERSE_FUTILITY_MARGIN: i32 = 57;
+const REVERSE_FUTILITY_MARGIN: i32 = 44;
 
 /// How much further ahead when something cheaper attacks one of its pieces.
-const REVERSE_FUTILITY_HANGING: i32 = 54;
+const REVERSE_FUTILITY_HANGING: i32 = 48;
 
 /// Razoring is used up to this many plies above the leaves.
 const RAZORING_MAX_DEPTH: i32 = 3;
 
 /// How far behind a side has to be for that: a fixed part, and more for
 /// every ply still to go.
-const RAZORING_BASE: i32 = 107;
-const RAZORING_MARGIN: i32 = 230;
+const RAZORING_BASE: i32 = 116;
+const RAZORING_MARGIN: i32 = 232;
 
 /// Futility pruning is used for moves that would be searched up to this
 /// deep.
@@ -243,37 +243,37 @@ const FUTILITY_MAX_DEPTH: i32 = 8;
 
 /// How far behind a side has to be for that: a fixed part, more for every
 /// ply the move would be searched, and a little for the move's history.
-const FUTILITY_BASE: i32 = 8;
-const FUTILITY_MARGIN: i32 = 38;
-const FUTILITY_HISTORY_DIVISOR: i32 = 131;
+const FUTILITY_BASE: i32 = 40;
+const FUTILITY_MARGIN: i32 = 35;
+const FUTILITY_HISTORY_DIVISOR: i32 = 118;
 
 /// Late move pruning is used up to this many plies above the leaves.
 const LATE_MOVE_MAX_DEPTH: i32 = 8;
 
 /// For that, this many moves plus so many times the depth squared are
 /// looked at, divided by the last number when not improving.
-const LATE_MOVE_BASE: f32 = 7.95;
-const LATE_MOVE_DEPTH: f32 = 1.04;
-const LATE_MOVE_NOT_IMPROVING: f32 = 1.80;
+const LATE_MOVE_BASE: f32 = 7.61;
+const LATE_MOVE_DEPTH: f32 = 1.03;
+const LATE_MOVE_NOT_IMPROVING: f32 = 1.81;
 
 /// Up to this many plies above the leaves, moves that lose too much
 /// material are skipped. Too much is this for quiet moves, times the
 /// square of how deep the move would be searched, and this for captures,
 /// for every ply still to go.
 const EXCHANGE_MAX_DEPTH: i32 = 10;
-const EXCHANGE_QUIET: i32 = 40;
-const EXCHANGE_CAPTURE: i32 = 111;
+const EXCHANGE_QUIET: i32 = 38;
+const EXCHANGE_CAPTURE: i32 = 105;
 
 /// The quiescence search skips a capture that would still leave the score
 /// this far below alpha.
-const CAPTURE_MARGIN: i32 = 160;
+const CAPTURE_MARGIN: i32 = 165;
 
 /// With two or more of its pieces attacked by something cheaper, a side
 /// can't save them all. So standing pat then counts for this much less.
 const TWO_HANGING: i32 = 89;
 
 /// An even trade isn't tried either if the score is this far below alpha.
-const EVEN_TRADE_MARGIN: i32 = 47;
+const EVEN_TRADE_MARGIN: i32 = 42;
 
 /// It tries this many captures, and after that only the ones that take back
 /// what the opponent has just moved.
@@ -296,43 +296,43 @@ const ROOT_LMR_MIN_DEPTH: i32 = 4;
 const ROOT_LMR_FULL_MOVES: usize = 3;
 
 /// The size of the reductions in plies, see `late_move_reduction`.
-const LMR_QUIET_BASE: f32 = 0.87;
-const LMR_QUIET_DIVISOR: f32 = 2.25;
-const LMR_CAPTURE_DIVISOR: f32 = 3.3;
+const LMR_QUIET_BASE: f32 = 0.76;
+const LMR_QUIET_DIVISOR: f32 = 2.48;
+const LMR_CAPTURE_DIVISOR: f32 = 3.27;
 
 /// How much more, in parts of a `PLY`, when not improving.
-const LMR_NOT_IMPROVING: i32 = 637;
+const LMR_NOT_IMPROVING: i32 = 753;
 
 /// How much less on the main line, and for moves that give check or get out of
 /// it, all in parts of a `PLY`.
-const LMR_MAIN_LINE: i32 = 1_554;
-const LMR_CHECK: i32 = 254;
+const LMR_MAIN_LINE: i32 = 1_687;
+const LMR_CHECK: i32 = 145;
 
 /// How much more for captures that lose material, and how much less for every
 /// centipawn that the network's score is corrected by, up to a maximum.
-const LMR_LOSING_CAPTURE: i32 = 643;
+const LMR_LOSING_CAPTURE: i32 = 681;
 const LMR_DOUBT: i32 = 6;
-const LMR_DOUBT_MAX: i32 = 684;
+const LMR_DOUBT_MAX: i32 = 650;
 
 /// A quiet move with this history score is searched one ply deeper, one
 /// with minus this one ply less deep, and in between in proportion.
-const LMR_HISTORY: i32 = 9_844;
-const LMR_CAPTURE_HISTORY: i32 = 7_467;
+const LMR_HISTORY: i32 = 10_902;
+const LMR_CAPTURE_HISTORY: i32 = 8_179;
 
 /// Less deep once the opponent had more good answers than this, here or in
 /// the sister positions.
 const LMR_CUTOFFS: i32 = 3;
-const LMR_ANSWERED: i32 = 1_007;
+const LMR_ANSWERED: i32 = 1_006;
 
 /// Less deep where a move will probably refute the position anyway, and
 /// deeper for a move that did so in a sister position.
-const LMR_LIKELY_CUT: i32 = 838;
-const LMR_KILLER: i32 = 905;
+const LMR_LIKELY_CUT: i32 = 863;
+const LMR_KILLER: i32 = 953;
 
 /// When a reduced search beats alpha, the full one goes a ply deeper than
 /// planned if the score is this much above the best so far, and a ply less
 /// deep if it isn't even this much above it.
-const LMR_MUCH_BETTER: i32 = 66;
+const LMR_MUCH_BETTER: i32 = 68;
 const LMR_HARDLY_BETTER: i32 = 8;
 
 /// How many plies less deeply a position must have been searched to change
@@ -340,7 +340,7 @@ const LMR_HARDLY_BETTER: i32 = 8;
 /// worse to look even less deeply.
 const HINDSIGHT_DEEPER: i32 = 3;
 const HINDSIGHT_LESS_DEEP: i32 = 2;
-const HINDSIGHT_MARGIN: i32 = 142;
+const HINDSIGHT_MARGIN: i32 = 139;
 
 /// Singular extensions are used from this many plies above the leaves.
 const SINGULAR_MIN_DEPTH: i32 = 6;
@@ -350,10 +350,10 @@ const SINGULAR_MAX_AGE: i32 = 3;
 
 /// How much worse all the other moves have to be for every ply still to go,
 /// in parts of 32 of a centipawn.
-const SINGULAR_MARGIN: i32 = 42;
+const SINGULAR_MARGIN: i32 = 46;
 
 /// If they are even this much worse than that, two plies are added.
-const SINGULAR_ALONE: i32 = 28;
+const SINGULAR_ALONE: i32 = 27;
 
 /// From this depth on the search starts with a narrow window around the
 /// last score.
@@ -364,7 +364,7 @@ const ASPIRATION_MIN_DEPTH: i32 = 4;
 /// doubles each time the score falls outside, and beyond the maximum the
 /// window is dropped.
 const ASPIRATION_MARGIN: i32 = 15;
-const ASPIRATION_SCORE_DIVISOR: i32 = 13;
+const ASPIRATION_SCORE_DIVISOR: i32 = 14;
 const ASPIRATION_MARGIN_MAX: i32 = 400;
 
 /// A score this much lower than at the last depth is a bad sign, and worth
@@ -2031,16 +2031,16 @@ const KILLER_1: i32 = 900_000;
 const KILLER_2: i32 = 800_000;
 /// How much the captured piece counts against the history of captures, and
 /// how much history makes up for a centipawn lost in the exchange.
-const CAPTURE_VALUE: i32 = 17;
+const CAPTURE_VALUE: i32 = 18;
 const CAPTURE_HISTORY: i32 = 116;
 /// How much it counts, on the scale of the history, that a piece gets away
 /// from something cheaper. By kind of piece; the king is never in danger
 /// this way, and nothing is cheaper than a pawn.
 const THREAT: [i32; 6] = [0, 3_100, 3_100, 6_400, 9_500, 0];
 /// The same for a move that attacks something worth more.
-const ATTACK: i32 = 2_849;
+const ATTACK: i32 = 3_358;
 /// The same for a piece that the opponent would take after a pass.
-const LOST_BY_PASSING: i32 = 4_742;
+const LOST_BY_PASSING: i32 = 4_695;
 /// Below any history score, which is the sum of three numbers of at most
 /// 16,384 either way, and of the points for threats.
 const LOSING_CAPTURE: i32 = -80_000;

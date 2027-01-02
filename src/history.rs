@@ -44,18 +44,18 @@ const LIMIT: i32 = 16_384;
 /// How much one cutoff counts: this for every ply of depth, less the
 /// offset, up to the maximum. Deeper cutoffs save more work, so they count
 /// for more.
-const BONUS: i32 = 397;
-const BONUS_OFFSET: i32 = 33;
-const BONUS_MAX: i32 = 1_659;
+const BONUS: i32 = 434;
+const BONUS_OFFSET: i32 = 20;
+const BONUS_MAX: i32 = 1_586;
 
 /// How much a move counts for every 16 centipawns that it changes the
 /// evaluation, up to the maximum. Not much, as that is only a first guess.
-const GAIN_BONUS: i32 = 52;
-const GAIN_BONUS_MAX: i32 = 412;
+const GAIN_BONUS: i32 = 53;
+const GAIN_BONUS_MAX: i32 = 390;
 
 /// The same for the move as a reply and as a follow-up.
-const GAIN_REPLY: i32 = 49;
-const GAIN_REPLY_MAX: i32 = 354;
+const GAIN_REPLY: i32 = 50;
+const GAIN_REPLY_MAX: i32 = 322;
 
 /// Kinds of piece (of both colors) times squares.
 const PLAYED: usize = 12 * 64;
