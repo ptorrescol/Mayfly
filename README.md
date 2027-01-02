@@ -2,17 +2,16 @@
 
 [![Tests](https://github.com/ptorrescol/Mayfly/actions/workflows/tests.yml/badge.svg)](https://github.com/ptorrescol/Mayfly/actions/workflows/tests.yml)
 
-Mayfly is a chess engine written from scratch in Rust, with no dependencies. It is made for very fast games, where each side has about a second for the whole game.
+Mayfly is a chess engine written from scratch in Rust, with no dependencies.
 
-Its strength against three engines from the CCRL Blitz rating list:
+There are two versions. **Mayfly** is made for very fast games, where each side has about a second. [**Mayfly Blitz**](#7-mayfly-blitz) is made for 2 minutes + 1 second per move, the pace of the [CCRL Blitz](https://computerchess.org.uk/ccrl/404/) rating list.
 
-| Time per game | Elo | Games |
+| Version | Time control | Elo |
 | --- | --- | --- |
-| 1 second | 3261 ± 38 | 1,200 |
-| 1 minute | 3296 ± 91 | 180 |
-| 10 minutes | 3374 ± 246 | 35 |
+| Mayfly, [30 December 2026](https://github.com/ptorrescol/Mayfly/commit/77e1007) | 1 second + 0.01 | 3724 ± 12 |
+| Mayfly Blitz 21.0.0 | 2 minutes + 1 | 3688 ± 17 |
 
-The margins only cover luck in the games. Mayfly scored about 95% at 1 second and at 1 minute, so those ratings are rough. They were measured with version 1.0.0, and the 10-minute games with an even earlier one. Versions after 1.0.0 are stronger, but not rated yet.
+Each one was rated at its own pace and against other opponents, so the two numbers can't be compared. In one-second games the normal Mayfly is the stronger one.
 
 The main ideas behind it:
 
@@ -90,6 +89,12 @@ At first that made Mayfly weaker, although the network did better on positions k
 
 **The present one has a small helper for attacks.** Whether a piece is attacked or defended says a lot about a position, but it changes with nearly every move, and giving it to the big network made Mayfly 30% slower. So a second network with only 64 neurons per side looks at nothing else. Its result is added to the big one's. The time for that came from the big network, which went back to 512 neurons, now with much more training. In the end the two learned together from 1.4 billion positions. Mayfly looks at as many positions per second as before.
 
+### 7. Mayfly Blitz
+
+With more time, a slower but smarter network pays off. This one also sees which piece attacks which, and has two more small layers. The search and the use of time are tuned for longer games, and it can use several cores.
+
+[Download Mayfly Blitz](https://github.com/ptorrescol/Mayfly/releases/tag/blitz-v21.0.0) or see its code in the branch [`ccrl-blitz`](https://github.com/ptorrescol/Mayfly/tree/ccrl-blitz). The rest of this page is about the normal Mayfly.
+
 ### What each step was worth
 
 Each change was tested in games of 1 second + 0.01 seconds per move. The new version plays the old one until the result is clear (a sequential test, SPRT), and what doesn't hold up is dropped.
@@ -145,11 +150,12 @@ It takes a few seconds and ends with the number of positions it looked at and ho
 
 These are the settings you can change in your chess program:
 
-- `Hash`: the size of the transposition table in MB (16 by default)
+- `Hash`: the size of the transposition table in MB (16 by default, 256 in Mayfly Blitz)
 - `Ponder`: Mayfly can also think on the opponent's time. Turn this on in your chess program.
-- `OwnBook`: play the first moves from the opening book (on by default)
+- `OwnBook`: play the first moves from the opening book (on by default, off in Mayfly Blitz)
 - `BookFile`: the path of another Polyglot book to use instead of the built-in one
 - `SyzygyPath`: the folder with your [endgame tables](#endgame-tables), if you have any
+- `Threads` and `Move Overhead` (only in Mayfly Blitz): how many processor cores it may use, and how many milliseconds to keep back on every move
 
 ## Technical details
 
